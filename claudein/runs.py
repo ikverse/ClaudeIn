@@ -211,6 +211,9 @@ def working(what: str) -> dict:
     return {"type": "working", "what": what}
 
 
+THINKING = "Thinking…"
+
+
 def working_for_tool(tool: str) -> dict | None:
     if tool in ("WebSearch", "web_search"):
         return working("Searching the web…")
@@ -269,6 +272,8 @@ class Run:
         self.asked_mono = time.monotonic()
         self.started_mono: float | None = None
         self.finished_mono: float | None = None
+        #: Filled in by the runner: "sent_ms", "first_byte_ms", "first_text_ms" and "warm" (see protocol 3.2).
+        self.timing: dict[str, Any] = {}
         #: Every event so far, numbered by "seq" from 1 (the "run" event), so a caller can pick up where it left off.
         self.log: list[dict] = []
         self._tick = asyncio.Event()  # set (and replaced) whenever an event is added
@@ -314,6 +319,10 @@ class Run:
             return False
         return True
 
+    def mark(self, what: str) -> None:
+        """Notes when [what] first happened, in ms since the question arrived."""
+        self.timing.setdefault(what, int((time.monotonic() - self.asked_mono) * 1000))
+
     def emit(self, event: dict) -> None:
         if self.result is None:
             self._add(event)
@@ -323,9 +332,14 @@ class Run:
         if self.result is not None:
             return
         done_event.setdefault("queued_ms", self.queued_ms)
+        self.finished_mono = time.monotonic()
+        # Where the time went, in ms since the question arrived (feature "timing"). What Claude Code never reached
+        # (a refusal, a run stopped in line) is simply missing.
+        timing = {"queued_ms": done_event["queued_ms"], **self.timing,
+                  "total_ms": int((self.finished_mono - self.asked_mono) * 1000)}
+        done_event["timing"] = timing
         self._add(done_event)
         self.result = done_event
-        self.finished_mono = time.monotonic()
         self.finished.set()
         for f in self._pending.values():
             if not f.done():

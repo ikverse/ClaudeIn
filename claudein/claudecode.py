@@ -308,9 +308,11 @@ class ClaudeCode:
         return own_copy(self.folder) if self.own_copy_in_use else installed_copy()
 
     def env(self) -> dict[str, str]:
-        """What ClaudeIn sets for every Claude Code it starts: the Claude login only, and no updates in the middle of a run."""
+        """What ClaudeIn sets for every Claude Code it starts: the Claude login only, no updates in the middle of a run,
+        and none of Claude Code's own extra calls (its summary after each answer held `done` back by 1.5-2.5 s)."""
         e = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": "", "CLAUDE_CODE_USE_BEDROCK": "",
-             "CLAUDE_CODE_USE_VERTEX": "", "CLAUDE_CODE_USE_FOUNDRY": "", "DISABLE_AUTOUPDATER": "1"}
+             "CLAUDE_CODE_USE_VERTEX": "", "CLAUDE_CODE_USE_FOUNDRY": "", "DISABLE_AUTOUPDATER": "1",
+             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
         if self.own_copy_in_use:
             e["DISABLE_UPDATES"] = "1"
         if self.settings.own_login:
@@ -395,7 +397,7 @@ class ClaudeCode:
         out = ["images"]
         if "--json-schema" not in self.missing_optional():
             out.append("output_schema")
-        return out + ["detach", "priority"]
+        return out + ["detach", "priority", "timing"]
 
     def needs_setup(self) -> bool:
         return self.state != "ok" or self.signed_in is False

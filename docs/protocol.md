@@ -8,6 +8,9 @@ Version 2 adds pictures in the question (`images`), answers in a set shape (`out
 carry on when the caller goes away (`detach`, `GET /runs/<id>`, `GET /runs/<id>/events`) and background priority
 (`priority`). All of it is optional; a version 1 app works unchanged. Check `features` before using an addition.
 
+Later additions, all announced by the feature `timing`: timing facts on `done` (`timing`), a `working` event that says
+"Thinking…", and faster follow-up questions (section 4.1). None of them needs anything from an app.
+
 ## 1. Where
 
 | Who | Address | Security | Who is asking |
@@ -33,7 +36,7 @@ Every route except `/hello` needs the `Authorization` header. Bodies are JSON in
 No code needed. A device reads the certificate here while pairing.
 ```json
 {"app": "Signal Lab analyst host", "protocol": 2, "claude": "2.1.325", "service": "ClaudeIn", "version": "1.0.0",
- "features": ["images", "output_schema", "detach", "priority"]}
+ "features": ["images", "output_schema", "detach", "priority", "timing"]}
 ```
 `app` keeps the Kotlin host's name until both phone apps also accept `"ClaudeIn"`. New apps should look at `service`.
 `claude` is missing when its version is unknown.
@@ -46,13 +49,14 @@ No code needed. A device reads the certificate here while pairing.
 | `output_schema` | `POST /runs` takes `output_schema` (this Claude Code has `--json-schema`) |
 | `detach` | `POST /runs` takes `detach`; `GET /runs/<id>` and `GET /runs/<id>/events` work |
 | `priority` | `POST /runs` takes `priority` |
+| `timing` | every `done` carries `timing` (3.2), and follow-up questions may be answered by a Claude Code kept open (4.1) |
 
 The list is empty while Claude Code is missing, not yet checked, or not usable. More names will be added; ignore ones you
 don't know.
 
 ### `GET /check`
 ```json
-{"ok": true, "busy": false, "queue": 0, "features": ["images", "output_schema", "detach", "priority"]}
+{"ok": true, "busy": false, "queue": 0, "features": ["images", "output_schema", "detach", "priority", "timing"]}
 ```
 `busy` is true only when ClaudeIn is paused or the line for interactive questions is full. `queue` is how many runs are waiting. `features` is the
 same list as in `/hello`.
@@ -171,7 +175,7 @@ every stream of that run. Use it with `GET /runs/<id>/events?after=<seq>`.
 | `type` | Fields | Meaning |
 |---|---|---|
 | `run` | `id` | always first: the run's id, for `/stop` and tool answers |
-| `working` | `what` | something to show while waiting: `"Waiting for the PC (1 ahead)…"`, `"Searching the web…"`, `"Reading a page…"` |
+| `working` | `what` | something to show while waiting: `"Waiting for the PC (1 ahead)…"`, `"Searching the web…"`, `"Reading a page…"`, `"Thinking…"` |
 | `text` | `delta` | the answer as it is written; `"\n\n"` between Claude's messages |
 | `server_tool` | `name`, `input` (a JSON string) | Claude used a built-in tool such as WebSearch |
 | `tool` | `id`, `name`, `input` (object) | the app must run this tool and answer at `/runs/<run id>/tools/<id>` |
@@ -184,6 +188,7 @@ every stream of that run. Use it with `GET /runs/<id>/events?after=<seq>`.
  "api_price_usd": 0.08,
  "limits": {"status": "allowed", "five_hour": 0.34, "seven_day": 0.12},
  "queued_ms": 0,
+ "timing": {"queued_ms": 0, "warm": true, "sent_ms": 2, "first_byte_ms": 790, "first_text_ms": 800, "total_ms": 1120},
  "error_kind": "rate_limited",
  "structured": {"up": true}}
 ```
@@ -191,6 +196,25 @@ every stream of that run. Use it with `GET /runs/<id>/events?after=<seq>`.
 - `limits` is for the whole Claude plan: `five_hour` and `seven_day` are 0–1.
 - `queued_ms` (new) is how long the run waited in line.
 - `structured` (version 2) is there only when the run asked for `output_schema` and got an answer in that shape.
+- `timing` (feature `timing`) says where the time went. Every number is milliseconds since ClaudeIn received the
+  `POST /runs`:
+
+  | Field | Meaning |
+  |---|---|
+  | `queued_ms` | waited in line until here (the same number as `queued_ms` above) |
+  | `sent_ms` | the question was handed to Claude Code |
+  | `first_byte_ms` | Claude's servers sent the first byte of the first reply |
+  | `first_text_ms` | the first `text` event with words in it went out |
+  | `total_ms` | the `done` event |
+  | `warm` | `true`: a Claude Code kept open from the question before answered (4.1); `false`: one was started |
+
+  `queued_ms` and `total_ms` are always there. The others are missing when the run never got that far (a refusal, a
+  run stopped in line, an answer with no text). After a tool call, the gap between `first_byte_ms` and
+  `first_text_ms` is the tool and Claude's thinking.
+
+**"Thinking…"**: Claude sometimes thinks before it writes, mostly after a web search or a tool answer. The thinking
+itself is never sent. ClaudeIn sends `working` with `"Thinking…"` when it starts, so an app can show or say something.
+Claude's servers then deliver that answer in one piece rather than word by word; ClaudeIn can't change that.
 
 **Endings** (as the Kotlin host):
 
@@ -263,6 +287,7 @@ async for event in claudein_client.run(app="village", model="claude-opus-5-5", s
 result = await claudein_client.ask(...)    # the same, just the result
 result.ok, result.ending, result.answer, result.messages, result.usage, result.api_price_usd,
 result.turns, result.limits, result.error_kind, result.reason, result.structured
+result.timing                              # {"queued_ms", "sent_ms", "first_byte_ms", "first_text_ms", "total_ms", "warm"}
 
 result = await claudein_client.ask(..., images=[Image(png_bytes), Image(jpeg_bytes, "image/jpeg")],
                                    output_schema={"type": "object", ...})   # version 2
@@ -301,6 +326,35 @@ separately at most 20 background runs, so background jobs never crowd out a pers
 `failed: The PC has too many questions waiting.` An interactive run waits at most 10 minutes, a background run at most
 **30 minutes**, then gets `failed: The PC was busy for too long. Try again.` A run lasts at most 15 minutes.
 **There is no 409 any more.**
+
+### 4.1 Follow-up questions are faster (Claude Code kept open)
+
+Starting Claude Code and reaching Claude afresh costs about a second on every question. So after a normal answer,
+ClaudeIn keeps that Claude Code open for a while. A follow-up question in the same conversation goes straight to it,
+and only the new `prompt` is passed on (it already holds the conversation). The first word then comes about 0.5–1 s
+sooner. An app does not ask for this and cannot tell the difference except by `timing.warm`.
+
+A question counts as a follow-up when **all** of this holds; anything else simply starts a Claude Code as before:
+
+- the same app on the same device (programs on the PC: the same `app`);
+- `model`, `system`, `tools`, `builtin_tools`, `max_turns` and `max_budget_usd` are exactly as in the question before.
+  **A `system` that changes with every question (the time, remembered facts) is never a follow-up**: put such things
+  in `prompt` instead;
+- `history` is not empty and is the end of the conversation so far: its last turn is the previous answer and the turn
+  before it is a `user` turn, and so on back for as many turns as the app sends (sending only the latest turns is
+  fine). Answers must be the text ClaudeIn sent (the `answer` of `done`, or the `text` deltas joined); spaces and line
+  breaks don't matter. The words of the `user` turns are not compared, so an app may keep its questions in another
+  form than it sent them;
+- the question has no `images`, no `output_schema`, no `detach`, and is not `"priority": "background"`;
+- the answer before ended `done` with some text, and was not stopped.
+
+Limits: at most 4 kept open over all apps (the one unused longest goes first) and one per app and device; closed after
+10 minutes with no follow-up, after 30 questions, when half of `max_budget_usd` is used over its questions (Claude Code
+counts cost over all of them; `api_price_usd` is still per question), when the device is forgotten or switched off,
+and on sign-out. If a kept-open Claude Code fails before anything reached the caller, the question is asked again
+afresh with the full `history`, so **an app should always send `history` as it does today**. Tokens, turns, `usage`
+and the 15-minute limit are per question as always. The owner can switch this off (`"keep_warm": false` in
+`settings.json`) or change the minutes (`"warm_idle_min"`, 1–60).
 
 ## 5. What ClaudeIn never keeps
 

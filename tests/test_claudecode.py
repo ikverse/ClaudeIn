@@ -199,6 +199,7 @@ async def test_runs_use_the_found_program_and_the_own_login(svc, phone, fake, cl
     for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
         assert opts.env[k] == ""
     assert opts.env["DISABLE_AUTOUPDATER"] == "1"
+    assert opts.env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"  # no summary call after the answer
     status_env = [e for a, e in cli.calls if a[:2] == ["auth", "status"]][-1]
     assert status_env["CLAUDE_CONFIG_DIR"] == str(svc.folder / "claude")  # the status looked at the same login
 
@@ -333,6 +334,47 @@ async def test_no_retry_once_something_reached_the_caller(svc, phone, fake):
     fake.script = script
     done = await done_of(phone)
     assert len(attempts) == 1 and done["ending"].startswith("failed: Claude Code stopped without an answer")
+
+
+async def test_runs_read_messages_up_to_32_mb(svc, phone, fake):
+    # Claude Code sends a tool's pictures back twice in one message; the SDK's 1 MB default refused ~390 KB of JPEG.
+    await done_of(phone)
+    assert fake.calls[-1][1].max_buffer_size == 32 * 1024 * 1024
+
+
+async def test_a_crash_with_nothing_said_puts_its_reason_in_the_ending(svc, phone, fake):
+    async def script(prompt, options, tools):
+        raise RuntimeError("the pipe   broke\n badly")
+        yield
+
+    fake.script = script
+    done = await done_of(phone)
+    assert done["ending"] == ("failed: Claude Code stopped without an answer. (RuntimeError: the pipe broke badly)")
+    assert done["error_kind"] == "service"
+
+
+async def test_a_too_large_message_is_named_without_quoting_it(svc, phone, fake):
+    from claude_agent_sdk import CLIJSONDecodeError
+
+    async def script(prompt, options, tools):
+        raise CLIJSONDecodeError("JSON message exceeded maximum buffer size of 33554432 bytes",
+                                 ValueError("Buffer size 40000000 exceeds limit 33554432"))
+        yield
+
+    fake.script = script
+    done = await done_of(phone)
+    assert done["ending"] == ("failed: Claude Code stopped without an answer. (A message from Claude Code was larger "
+                              "than ClaudeIn's limit of 32 MB.)")
+    assert done["error_kind"] == "service"
+
+    async def garbled(prompt, options, tools):
+        raise CLIJSONDecodeError('{"tool_data": "SECRET', ValueError("bad"))
+        yield
+
+    fake.script = garbled
+    done = await done_of(phone)
+    assert "SECRET" not in done["ending"]
+    assert done["ending"].endswith("(ClaudeIn could not read a message from Claude Code.)")
 
 
 async def test_no_retry_after_a_tool_was_called(svc, phone, fake):

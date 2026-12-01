@@ -7,7 +7,7 @@ import os
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 #: What /hello says as "app". Today's phones only accept this name (plan 4.2).
 HELLO_APP = "Signal Lab analyst host"
@@ -44,10 +44,16 @@ class Settings:
     claude_copy: str = "pc"  # "pc": the Claude Code installed on this PC; "own": the copy ClaudeIn downloaded for itself
     check_updates: bool = True  # look for a newer ClaudeIn on GitHub now and then (installing always needs a click)
     restart_if_stopped: bool = False  # the restart task (every 5 minutes); off by default since phase 7
+    keep_warm: bool = True  # keep Claude Code open after an answer, so a follow-up question starts about 1 s sooner
+    warm_idle_min: float = 10  # how long it stays open with no follow-up (1-60)
 
     def clamp(self) -> "Settings":
         self.workers = max(1, min(4, int(self.workers)))
         self.max_waiting = max(0, int(self.max_waiting))
+        try:
+            self.warm_idle_min = max(1.0, min(60.0, float(self.warm_idle_min)))
+        except (TypeError, ValueError):
+            self.warm_idle_min = 10
         if self.claude_copy not in ("pc", "own"):
             self.claude_copy = "pc"
         return self

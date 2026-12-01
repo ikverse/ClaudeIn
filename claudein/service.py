@@ -18,7 +18,7 @@ from aiohttp import web
 from . import config, runs, tls
 from .claudecode import ClaudeCode
 from .pairing import Device, LocalToken, Pairings, WrongCodeGuard
-from .runner import QueryFn, Runner
+from .runner import OpenFn, QueryFn, Runner
 from .runs import Run
 from .scheduler import Scheduler
 from .server import Server
@@ -32,7 +32,7 @@ SWEEP_EVERY_S = 60  # how often finished detached runs older than an hour are dr
 class Service:
     def __init__(self, folder: Path | None = None, query_fn: QueryFn | None = None,
                  on_change: Callable[[], None] | None = None, claude: ClaudeCode | None = None,
-                 updater: Updater | None = None):
+                 updater: Updater | None = None, open_fn: OpenFn | None = None):
         self.folder = folder or config.home()
         self.settings = config.Settings.load(self.folder)
         self.log = setup_logs(self.folder)
@@ -45,7 +45,7 @@ class Service:
         self.guard = WrongCodeGuard()
         self.claude = claude or ClaudeCode(self.folder)
         self.claude.attach(self.settings, self.changed)
-        self.runner = Runner(query_fn, claude=self.claude)
+        self.runner = Runner(query_fn, claude=self.claude, open_fn=open_fn, settings=self.settings)
         self._claude_watch: asyncio.Task | None = None
         self.updates = updater or Updater(self.folder, self.settings, self.changed)
         self._update_watch: asyncio.Task | None = None
@@ -143,7 +143,9 @@ class Service:
     # --- detached runs (phase 8b) ---------------------------------------------------------------------------------------
 
     def sweep(self) -> None:
-        """Drops finished detached runs kept longer than an hour. They live only in memory."""
+        """Drops finished detached runs kept longer than an hour (they live only in memory), and closes the Claude
+        Codes kept open that nobody came back to."""
+        self.runner.sweep()
         now = time.monotonic()
         for rid, run in list(self.runs.items()):
             if run.spec.detach and run.finished_mono is not None and now - run.finished_mono >= runs.KEEP_DETACHED_S:
@@ -167,6 +169,7 @@ class Service:
         self.pairings.set_enabled(device_id, on)
         if not on:
             self._end_detached(device_id)
+            self.runner.drop_warm(device_id)
 
     async def stop(self) -> None:
         if self._sweeper is not None:
@@ -177,6 +180,7 @@ class Service:
             self._update_watch.cancel()
         self.claude.cancel_sign_in()
         await self.scheduler.shutdown()
+        await self.runner.shutdown()
         for r in self._runners:
             await r.cleanup()
         self._runners.clear()
@@ -193,6 +197,7 @@ class Service:
         self.pairings.forget(device_id)
         self.scheduler.stop_device(device_id)
         self._end_detached(device_id)
+        self.runner.drop_warm(device_id)
 
     def status(self) -> dict:
         s = self.scheduler
@@ -265,6 +270,7 @@ class Service:
         self.claude.cancel_sign_in()
 
     async def sign_out(self) -> None:
+        self.runner.drop_warm(everything=True)  # they hold the login that is being given up
         await self.claude.sign_out()
 
     async def set_own_login(self, on: bool) -> None:

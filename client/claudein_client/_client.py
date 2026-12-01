@@ -152,6 +152,9 @@ class Result:
     error_kind: str | None = None  # rate_limited | service | limit | paused | cap | not_allowed | unavailable | format
     queued_ms: int = 0
     structured: Any = None  # the answer in the shape asked for with output_schema (None otherwise)
+    #: Where the time went, in ms since ClaudeIn got the question (feature "timing"; {} from an older ClaudeIn):
+    #: queued_ms, sent_ms, first_byte_ms, first_text_ms, total_ms, and warm (True/False).
+    timing: dict = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -167,7 +170,8 @@ class Result:
         return cls(ending=str(d.get("ending", "")), answer=str(d.get("answer", "")), messages=messages,
                    usage=dict(d.get("usage") or {}), api_price_usd=d.get("api_price_usd"),
                    turns=int(d.get("turns") or 0), limits=d.get("limits"), error_kind=d.get("error_kind"),
-                   queued_ms=int(d.get("queued_ms") or 0), structured=d.get("structured"))
+                   queued_ms=int(d.get("queued_ms") or 0), structured=d.get("structured"),
+                   timing=dict(d.get("timing") or {}))
 
 
 @dataclass

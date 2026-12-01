@@ -17,8 +17,9 @@ from claudein.runs import MAX_IMAGE_BYTES, BadRequest, RunSpec
 from .conftest import m, result, spec, stream_text, update_fake_claude
 
 #: done's fields today, plus "seq" (phase 8b numbers every event; the phones and Village ignore fields they don't know)
-TODAY_DONE_KEYS = {"type", "ending", "answer", "usage", "turns", "api_price_usd", "limits", "queued_ms", "seq"}
-FEATURES = ["images", "output_schema", "detach", "priority"]
+TODAY_DONE_KEYS = {"type", "ending", "answer", "usage", "turns", "api_price_usd", "limits", "queued_ms", "seq",
+                   "timing"}  # "timing" (feature "timing") is on every done; apps ignore fields they do not know
+FEATURES = ["images", "output_schema", "detach", "priority", "timing"]
 
 
 # --- what today's apps rely on ------------------------------------------------------------------------------------------
@@ -235,7 +236,7 @@ async def test_claude_code_without_json_schema(svc, phone, fake, cli):
     update_fake_claude(svc.claude, cli, "2.1.326", [f for f in cli.flags if f != "--json-schema"])
     await svc.claude.refresh()
     _, body = await phone.get("/hello", auth=None)
-    assert body["features"] == ["images", "detach", "priority"]
+    assert body["features"] == ["images", "detach", "priority", "timing"]
     done =(await phone.ask(spec(output_schema=SHAPE)))[-1]
     assert done["error_kind"] == "unavailable" and "set shape" in done["ending"]
     assert fake.calls == []  # refused before Claude Code was asked
