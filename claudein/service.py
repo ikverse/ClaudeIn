@@ -192,6 +192,10 @@ class Service:
     def pair(self, app_name: str, device: str) -> tuple[Device, str]:
         return self.pairings.pair(app_name, device)
 
+    def pair_web(self, app_name: str, origin: str) -> tuple[Device, str]:
+        """A website pairing (web apps). Raises ValueError for a bad name or address."""
+        return self.pairings.pair_web(app_name, origin)
+
     def forget(self, device_id: str) -> None:
         """Deletes the device's code for good; its runs stop at once."""
         self.pairings.forget(device_id)

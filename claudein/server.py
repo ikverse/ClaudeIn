@@ -3,6 +3,9 @@
 - Phones: HTTPS on port 8790, on every network address, but only from this PC, home networks and Tailscale. Each request
   but /hello carries the device's own pairing code.
 - Programs on this PC: plain HTTP on 127.0.0.1:8791, with the token from local.json.
+- Websites (web apps): the same 127.0.0.1:8791, from a page in the browser on this PC. A request with an Origin header
+  is let in only if that website has a switched-on web pairing, and then only with that pairing's code (never the
+  local token). The browser's permission check (OPTIONS) is answered, and every answer carries the CORS headers.
 
 Routes, events and endings are the Kotlin analyst host's, so today's phones work unchanged apart from the address.
 """
@@ -28,6 +31,10 @@ log = logging.getLogger("claudein")
 
 KEEPALIVE_S = 5.0
 LOCAL = web.AppKey("local", bool)  # True on the program port, False on the phone port
+WEB_ORIGIN = web.RequestKey("web_origin", str)  # the website a let-in browser request came from
+WEB_MAX_AGE_S = 7200  # how long a browser may remember the answer to its permission check
+#: Always offered by this ClaudeIn, whatever the state of Claude Code (added to /hello's feature list).
+SERVICE_FEATURES = ["status", "web"]
 
 
 def _json(status: int, body: dict) -> web.Response:
@@ -39,8 +46,28 @@ def _bearer(request: web.Request) -> str:
     return h[7:].strip() if h.startswith("Bearer ") else ""
 
 
+def _cors(origin: str) -> dict:
+    return {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+
+
+def _preflight(origin: str) -> web.Response:
+    h = _cors(origin)
+    h.update({"Access-Control-Allow-Methods": "GET, POST",
+              "Access-Control-Allow-Headers": "Authorization, Content-Type",
+              "Access-Control-Allow-Private-Network": "true",
+              "Access-Control-Max-Age": str(WEB_MAX_AGE_S)})
+    return web.Response(status=204, headers=h)
+
+
+async def _add_cors(request: web.Request, response: web.StreamResponse) -> None:
+    """on_response_prepare: every answer to a let-in website carries the CORS headers, event streams included."""
+    origin = request.get(WEB_ORIGIN)
+    if origin and "Access-Control-Allow-Origin" not in response.headers:
+        response.headers.update(_cors(origin))
+
+
 class Caller:
-    """Who is asking: a paired device, or a program on this PC."""
+    """Who is asking: a paired device (a phone or a website), or a program on this PC."""
 
     def __init__(self, device: Device | None):
         self.device = device
@@ -74,12 +101,19 @@ class Server:
                 if request.transport is not None:
                     request.transport.close()
                 return _json(403, {"error": "Not allowed."})
+            if local:
+                refused = self._browser_gate(request)
+                if refused is not None:
+                    return refused
             return await handler(request)
 
         app = web.Application(middlewares=[guard], client_max_size=32 * 1024 * 1024)
         app[LOCAL] = local
+        if local:
+            app.on_response_prepare.append(_add_cors)
         app.router.add_get("/hello", self.hello)
         app.router.add_get("/check", self.check)
+        app.router.add_get("/status", self.status)
         app.router.add_post("/runs", self.start_run)
         app.router.add_get("/runs/{id}", self.get_run)
         app.router.add_get("/runs/{id}/events", self.run_events)
@@ -89,20 +123,47 @@ class Server:
 
     # --- access ------------------------------------------------------------------------------------------------------
 
+    def _browser_gate(self, request: web.Request) -> web.Response | None:
+        """The program port's checks for browsers. None lets the request through.
+
+        - The Host must be this PC by name (127.0.0.1 or localhost, on this port), so a website can't reach ClaudeIn
+          through a name of its own that points here (DNS rebinding).
+        - A request with an Origin header comes from a web page: it is let in only if that website is paired.
+        """
+        sock = request.transport.get_extra_info("sockname") if request.transport is not None else None
+        port = sock[1] if sock else self.service.local_port
+        if request.host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return _json(403, {"error": "Not allowed."})
+        origin = request.headers.get("Origin")
+        if origin is None:
+            return None
+        if not self.service.pairings.has_web(origin):
+            return _json(403, {"error": "This website isn't paired with ClaudeIn."})
+        request[WEB_ORIGIN] = origin
+        if request.method == "OPTIONS":
+            return _preflight(origin)
+        return None
+
     async def _caller(self, request: web.Request) -> Caller | web.Response:
         svc = self.service
-        address = request.remote or "?"
-        key = "local" if request.app[LOCAL] else address
+        local = request.app[LOCAL]
+        origin = request.get(WEB_ORIGIN)
+        key = (f"web:{origin}" if origin else "local") if local else (request.remote or "?")
         if svc.guard.blocked(key):
             return _json(429, {"error": "Too many wrong codes. Try again in an hour."})
         sent = _bearer(request)
-        if request.app[LOCAL]:
+        if not sent:  # no code at all is not a guess, so it never counts towards the hour's block
+            return _json(401, {"error": "A pairing code is needed." if origin or not local else
+                                        "The local token is needed."})
+        if local and not origin:
             if svc.token.matches(sent):
                 svc.guard.succeeded(key)
                 return Caller(None)
             await asyncio.sleep(svc.guard.failed(key))
             return _json(401, {"error": "Wrong local token."})
-        device = svc.pairings.check(sent) if sent else None
+        device = svc.pairings.check(sent)
+        if device is not None and (device.is_web != bool(origin) or (origin and device.origin != origin)):
+            device = None  # a website's code only works from that website, on the program port
         if device is None:
             await asyncio.sleep(svc.guard.failed(key))
             return _json(401, {"error": "Wrong pairing code."})
@@ -120,7 +181,7 @@ class Server:
             body["claude"] = self.service.claude_version
         body["service"] = "ClaudeIn"
         body["version"] = VERSION
-        body["features"] = self.service.claude.features()
+        body["features"] = self.service.claude.features() + SERVICE_FEATURES
         return _json(200, body)
 
     async def check(self, request: web.Request) -> web.Response:
@@ -130,6 +191,35 @@ class Server:
         s = self.service.scheduler
         return _json(200, {"ok": True, "busy": self.service.settings.paused or s.full, "queue": len(s.waiting),
                            "features": self.service.claude.features()})
+
+    async def status(self, request: web.Request) -> web.Response:
+        """How things stand, for an app's status screen: Claude Code, the plan's use, and this app's use today.
+        Programs name their app with ?app=. The account email only goes to pairings whose email switch is on."""
+        c = await self._caller(request)
+        if isinstance(c, web.Response):
+            return c
+        svc = self.service
+        claude = svc.claude
+        s = svc.scheduler
+        body: dict = {"ok": True, "service": "ClaudeIn", "version": VERSION,
+                      "busy": svc.settings.paused or s.full, "paused": svc.settings.paused, "queue": len(s.waiting),
+                      "features": claude.features(),
+                      "claude": {"state": claude.state, "version": svc.claude_version, "signed_in": svc.signed_in(),
+                                 "plan": claude.account.plan if claude.account else None},
+                      "plan_use": svc.plan_use()}
+        if c.device is not None:
+            aid, name = c.device.app_id, c.device.app_name
+            if c.device.show_email:
+                body["claude"]["email"] = claude.account.email if claude.account else None
+        else:
+            aid = app_id(request.query.get("app", ""))
+            name = svc.pairings.app_name(aid) if aid else None
+        if aid:
+            cap = svc.pairings.cap(aid)
+            used = round(svc.usage.points_today(aid), 2)
+            body["app"] = {"id": aid, "name": name, "points_today": used, "cap_points": cap,
+                           "cap_reached": cap is not None and used >= cap}
+        return _json(200, body)
 
     def _own_run(self, c: Caller, request: web.Request) -> Run | None:
         """The run named in the address, if this caller started it (someone else's looks the same as none)."""

@@ -505,7 +505,7 @@ class DevicesPage(Page):
     def refresh(self) -> None:
         p = self.svc.pairings
         # rebuild only when something shown changed (typing in a models box must not be interrupted)
-        shape = (tuple((d.id, d.enabled, d.last_used, d.first_used) for d in p.devices.values()),
+        shape = (tuple((d.id, d.enabled, d.last_used, d.first_used, d.show_email) for d in p.devices.values()),
                  tuple((a, tuple(x.models)) for a, x in p.apps.items()))
         if shape == self._shape:
             return
@@ -516,7 +516,8 @@ class DevicesPage(Page):
             by_app.setdefault(d.app_id, []).append(d)
         app_ids = list(dict.fromkeys(list(by_app) + [a for a in p.apps if a != "claudein"]))
         if not app_ids:
-            self.list.addWidget(BodyLabel("No apps connected yet. Press “Pair a device” to connect an app on a phone."))
+            self.list.addWidget(BodyLabel("No apps connected yet. Press “Pair a device” to connect an app on a phone "
+                                          "or a website."))
         for aid in app_ids:
             devices = by_app.get(aid, [])
             card = SimpleCardWidget()
@@ -525,7 +526,10 @@ class DevicesPage(Page):
             cv.setSpacing(8)
             cv.addWidget(SubtitleLabel(p.app_name(aid)))
             n = len(devices)
-            cv.addWidget(CaptionLabel(f"{n} device{'' if n == 1 else 's'}" if n else "Program on this PC"))
+            sites = sum(1 for d in devices if d.is_web)
+            parts = [f"{n - sites} device{'' if n - sites == 1 else 's'}"] if n - sites else []
+            parts += [f"{sites} website{'' if sites == 1 else 's'}"] if sites else []
+            cv.addWidget(CaptionLabel(" · ".join(parts) if n else "Program on this PC"))
             self.list.addWidget(card)
             models = LineEdit()
             models.setPlaceholderText("Any model")
@@ -552,7 +556,20 @@ class DevicesPage(Page):
                 hb.addWidget(sw)
                 hb.addWidget(forget)
                 used = f"last used {when(d.last_used)}" if d.last_used else "not used yet (the code expires 30 minutes after pairing)"
-                cv.addWidget(row(FluentIcon.PHONE, d.device, f"Paired {when(d.created)} · {used}", box))
+                if d.is_web:
+                    cv.addWidget(row(FluentIcon.GLOBE, f"Website {d.origin}",
+                                     f"Paired {when(d.created)} · {used} · only pages of this website, in a browser on "
+                                     "this PC", box))
+                else:
+                    cv.addWidget(row(FluentIcon.PHONE, d.device, f"Paired {when(d.created)} · {used}", box))
+                email = SwitchButton()
+                email.setOnText("Shown")
+                email.setOffText("Hidden")
+                email.setChecked(d.show_email)
+                email.checkedChanged.connect(lambda on, i=d.id: self.svc.pairings.set_show_email(i, on))
+                cv.addWidget(row(FluentIcon.MAIL, "Account email in its status",
+                                 "Whether this pairing may see which Claude account ClaudeIn is signed in with. "
+                                 "It is never written to logs.", email))
 
     def _save_models(self, aid: str, text: str) -> None:
         self.svc.pairings.set_models(aid, text.replace(";", ",").split(","))
@@ -1418,16 +1435,26 @@ class PairWindow(GlassMixin, FluentWidget):
         a = QVBoxLayout(self.ask)
         a.setContentsMargins(0, 0, 0, 0)
         a.setSpacing(8)
-        a.addWidget(BodyLabel("Which app, on which device? Each pairing is one app on one device."))
+        self.web = False
+        self.kind = SegmentedWidget()
+        self.kind.addItem("phone", "Phone app", lambda *_: self._set_kind(False))
+        self.kind.addItem("web", "Website", lambda *_: self._set_kind(True))
+        self.kind.setCurrentItem("phone")
+        a.addWidget(self.kind, 0, Qt.AlignmentFlag.AlignLeft)
+        self.intro = BodyLabel("")
+        self.intro.setWordWrap(True)
+        a.addWidget(self.intro)
         a.addWidget(StrongBodyLabel("App"))
         self.app = EditableComboBox()
         self.app.addItems(["Signal Lab", "Signal Lab EGX"])
         self.app.setText("Signal Lab")
         a.addWidget(self.app)
-        a.addWidget(StrongBodyLabel("Device"))
+        self.device_title = StrongBodyLabel("Device")
+        a.addWidget(self.device_title)
         self.device = LineEdit()
         self.device.setText("Phone")
         a.addWidget(self.device)
+        self._set_kind(False)
         go = PrimaryPushButton(FluentIcon.ADD, "Make a code")
         go.clicked.connect(self._make)
         a.addWidget(go, 0, Qt.AlignmentFlag.AlignLeft)
@@ -1440,7 +1467,9 @@ class PairWindow(GlassMixin, FluentWidget):
         r.setSpacing(6)
         self.for_whom = SubtitleLabel("")
         r.addWidget(self.for_whom)
-        r.addWidget(BodyLabel("In the app's pairing screen, type:"))
+        self.how = BodyLabel("In the app's pairing screen, type:")
+        self.how.setWordWrap(True)
+        r.addWidget(self.how)
         sides = QHBoxLayout()
         sides.setSpacing(20)
         left = QVBoxLayout()
@@ -1459,7 +1488,8 @@ class PairWindow(GlassMixin, FluentWidget):
         self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         left.addWidget(self.code)
         left.addSpacing(6)
-        left.addWidget(StrongBodyLabel("Certificate"))
+        self.fp_title = StrongBodyLabel("Certificate")
+        left.addWidget(self.fp_title)
         self.fp = BodyLabel("")
         self.fp.setWordWrap(True)
         left.addWidget(self.fp)
@@ -1471,7 +1501,8 @@ class PairWindow(GlassMixin, FluentWidget):
         self.qr.setStyleSheet("background:white;border-radius:8px")
         sides.addWidget(self.qr, 0, Qt.AlignmentFlag.AlignTop)
         r.addLayout(sides)
-        r.addWidget(CaptionLabel("The QR code holds the same three things, for when the apps learn to scan it."))
+        self.qr_note = CaptionLabel("The QR code holds the same three things, for when the apps learn to scan it.")
+        r.addWidget(self.qr_note)
         r.addSpacing(6)
         self.state = SimpleCardWidget()
         sl = QHBoxLayout(self.state)
@@ -1501,12 +1532,53 @@ class PairWindow(GlassMixin, FluentWidget):
         self.raise_()
         self.activateWindow()
 
+    def _set_kind(self, web: bool) -> None:
+        """Phone app or website: the same window, asking for a device name or a website address."""
+        self.web = web
+        if web:
+            self.intro.setText("Which app, on which website? The website can then use Claude from a browser on this "
+                               "PC only, and only from pages of that website.")
+            self.app.setText("")
+            self.app.setPlaceholderText("The app's name, as the website sends it")
+            self.device_title.setText("Website address")
+            self.device.setText("")
+            self.device.setPlaceholderText("https://example.com")
+        else:
+            self.intro.setText("Which app, on which device? Each pairing is one app on one device.")
+            self.app.setText("Signal Lab")
+            self.device_title.setText("Device")
+            self.device.setText("Phone")
+            self.device.setPlaceholderText("")
+
     def _make(self) -> None:
         app_name, device = self.app.text().strip(), self.device.text().strip()
         if not app_name or not device:
-            InfoBar.warning("Missing name", "Type an app name and a device name.", duration=4000,
+            InfoBar.warning("Missing name", "Type an app name and a website address." if self.web else
+                            "Type an app name and a device name.", duration=4000,
                             position=InfoBarPosition.TOP, parent=self)
             return
+        if self.web:
+            try:
+                dev, code = self.svc.pair_web(app_name, device)
+            except ValueError as e:
+                InfoBar.warning("Can't pair this website", str(e), duration=6000, position=InfoBarPosition.TOP,
+                                parent=self)
+                return
+            self.device_id = dev.id
+            self.for_whom.setText(dev.label)
+            self.how.setText("On the website's ClaudeIn page, in a browser on this PC, type the code. The browser "
+                             "may ask once to allow access to devices on your local network: allow it.")
+            self.address.setText(f"http://127.0.0.1:{self.svc.local_port or self.svc.settings.local_port}")
+            self.code.setText(shown(code))
+            for w in (self.fp_title, self.fp, self.qr, self.qr_note):
+                w.hide()
+            self.ask.hide()
+            self.result.show()
+            self.refresh()
+            return
+        for w in (self.fp_title, self.fp, self.qr, self.qr_note):
+            w.show()
+        self.how.setText("In the app's pairing screen, type:")
         dev, code = self.svc.pair(app_name, device)
         self.device_id = dev.id
         port = self.svc.phone_port or self.svc.settings.phone_port
@@ -1530,7 +1602,8 @@ class PairWindow(GlassMixin, FluentWidget):
         if dev is not None and dev.first_used:
             self.state.setStyleSheet("SimpleCardWidget{background:rgba(16,124,16,0.35);border-radius:6px}")
             self.state_icon.setIcon(FluentIcon.ACCEPT)
-            self.state_text.setText("Paired ✓ The device has used its code. You can close this window.")
+            self.state_text.setText(f"Paired ✓ The {'website' if dev.is_web else 'device'} has used its code. "
+                                    "You can close this window.")
         elif dev is None:
             self.state.setStyleSheet("")
             self.state_icon.setIcon(FluentIcon.CANCEL)
@@ -1538,8 +1611,9 @@ class PairWindow(GlassMixin, FluentWidget):
         else:
             self.state.setStyleSheet("")
             self.state_icon.setIcon(FluentIcon.SYNC)
-            self.state_text.setText("Waiting for the device to use the code… The code works once you type it, "
-                                    "and expires if not used within 30 minutes. It is never shown again.")
+            self.state_text.setText(f"Waiting for the {'website' if dev.is_web else 'device'} to use the code… The "
+                                    "code works once you type it, and expires if not used within 30 minutes. It is "
+                                    "never shown again.")
 
     def closeEvent(self, e):
         # don't keep the code on screen after closing

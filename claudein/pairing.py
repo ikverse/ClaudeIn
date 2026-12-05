@@ -6,6 +6,8 @@
 - Each app has a list of allowed models; empty means any model.
 - Wrong codes are slowed down, and 20 in a row from one address block it for an hour.
 - Programs on this PC use one token from local.json instead of pairing.
+- Websites (phase "Web apps") pair like phones, but each web pairing is tied to one website address (its origin), and
+  is accepted only on the program port from a page of that website. Pairing a website is what allows it in.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 from .config import write_atomic
 
@@ -50,6 +53,29 @@ def hash_code(code: str) -> str:
     return hashlib.sha256(normalize(code).encode()).hexdigest()
 
 
+def web_origin(text: str) -> str:
+    """A website address as browsers send it in the Origin header: "https://Hub.Example.com/page" ->
+    "https://hub.example.com". Only https, or http on this PC (a site still being built). Raises ValueError."""
+    text = text.strip()
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        u = urlsplit(text)
+        port = u.port
+    except ValueError as e:
+        raise ValueError("That isn't a website address.") from e
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
+    if not host or u.username or u.password:
+        raise ValueError("That isn't a website address.")
+    local = host in ("localhost", "127.0.0.1", "[::1]", "::1")
+    if scheme != "https" and not (scheme == "http" and local):
+        raise ValueError("A website must use https:// (http:// only for localhost, while a site is being built).")
+    if ":" in host:
+        host = f"[{host}]"
+    default = {"https": 443, "http": 80}[scheme]
+    return f"{scheme}://{host}" + (f":{port}" if port and port != default else "")
+
+
 def app_id(name: str) -> str:
     """"Signal Lab EGX" -> "signal-lab-egx"."""
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
@@ -66,9 +92,18 @@ class Device:
     first_used: float | None = None
     last_used: float | None = None
     enabled: bool = True
+    kind: str = "phone"  # "phone" (or a program-like device paired the same way) or "web" (a website)
+    origin: str | None = None  # the website, for web pairings ("https://example.com")
+    show_email: bool = False  # web and phone pairings: /status may include the Claude account's email
+
+    @property
+    def is_web(self) -> bool:
+        return self.kind == "web"
 
     @property
     def label(self) -> str:
+        if self.is_web:
+            return f"{self.app_name} — website {self.origin}"
         return f"{self.app_name} — {self.device}"
 
 
@@ -97,8 +132,9 @@ class Pairings:
             return
         self._mtime = self.path.stat().st_mtime
         data = json.loads(self.path.read_text(encoding="utf-8"))
+        known = set(Device.__dataclass_fields__)
         for d in data.get("devices", []):
-            dev = Device(**d)
+            dev = Device(**{k: v for k, v in d.items() if k in known})
             self.devices[dev.id] = dev
         for aid, a in data.get("apps", {}).items():
             self.apps[aid] = App(**a)
@@ -127,6 +163,32 @@ class Pairings:
         self.ensure_app(aid, app_name, save=False)
         self.save()
         return dev, code
+
+    def pair_web(self, app_name: str, origin: str) -> tuple[Device, str]:
+        """A new website pairing: one app on one website. Returns it and its code, which is shown once."""
+        app_name = app_name.strip()
+        aid = app_id(app_name)
+        if not aid:
+            raise ValueError("An app name is needed.")
+        origin = web_origin(origin)
+        code = random_code()
+        dev = Device(id=uuid.uuid4().hex[:12], app_id=aid, app_name=app_name, device=origin,
+                     code_hash=hash_code(code), created=time.time(), kind="web", origin=origin)
+        self.devices[dev.id] = dev
+        self.ensure_app(aid, app_name, save=False)
+        self.save()
+        return dev, code
+
+    def has_web(self, origin: str) -> bool:
+        """Whether a switched-on, unexpired pairing exists for this website (the browser gate asks this)."""
+        self.reload_if_changed()
+        now = time.time()
+        return any(d.is_web and d.enabled and d.origin == origin and not self._expired(d, now)
+                   for d in self.devices.values())
+
+    def set_show_email(self, device_id: str, on: bool) -> None:
+        self.devices[device_id].show_email = on
+        self.save()
 
     def ensure_app(self, aid: str, name: str | None = None, save: bool = True) -> App:
         a = self.apps.get(aid)

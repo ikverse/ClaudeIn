@@ -399,6 +399,22 @@ async def get_run(run_id: str) -> RunState:
                     int(d.get("queued_ms") or 0), int(d.get("last_seq") or 0))
 
 
+async def status(app: str | None = None) -> dict:
+    """How things stand on the PC, for a status screen (GET /status): ClaudeIn's version, whether it is busy,
+    Claude Code's version and sign-in, the plan's 5-hour and 7-day use, and, with [app], that app's plan points today
+    and its daily cap. Raises ClaudeInUnavailable when ClaudeIn isn't running."""
+    path = "/status"
+    if app:
+        from urllib.parse import quote
+        path += "?app=" + quote(app)
+    resp = await _send("GET", path, None)
+    if resp.status != 200:
+        raise await _refused(resp)
+    d = await resp.json()
+    await resp.close()
+    return d
+
+
 async def resume(run_id: str, after: int = 0) -> AsyncIterator[Event]:
     """The events of a run after number [after] (all of them with 0), then new ones until Done. Leaving early never
     stops the run. result.messages holds only the text seen in this stream."""

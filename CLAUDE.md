@@ -4,8 +4,9 @@ ClaudeIn is a tray program on the owner's Windows PC. It lets the owner's apps (
 Android, Village in `..\PlatformExperimental`, and future apps) use Claude through Claude Code, signed in with the
 Claude account the owner picks (browser sign-in inside ClaudeIn), with no API keys. The full plan is in `docs/plan.md`.
 Started 2026-11-15. Phases 1, 2, 3 (client library), 4 (away from home: Tailscale address, the firewall rule, the
-"Phone access" check), 5a (sign-in, finding Claude Code, the update guard) and 5b (`ClaudeIn-Setup.exe`, built with
-`Build-Installer.bat`) are built. The broad "Python" firewall rules stay because Village shares that Python.
+"Phone access" check), 5a (sign-in, finding Claude Code, the update guard), 5b (`ClaudeIn-Setup.exe`, built with
+`Build-Installer.bat`) and 9 (web apps: websites pair and connect on 8791) are built. The broad "Python" firewall rules
+stay because Village shares that Python.
 
 ## Working rules
 
@@ -45,6 +46,9 @@ Started 2026-11-15. Phases 1, 2, 3 (client library), 4 (away from home: Tailscal
     every 5 minutes; ClaudeIn is closed politely (`--quit`) before any force. ClaudeIn never changes Defender's settings;
     restoring from quarantine, exclusions and reporting false alarms are the owner's. Test installers (`build.py
     --test`) have their own app ID and never touch the real install.
+14. (2026-12-05, phase 9) Websites may connect, on 8791 only, from a browser on the PC, through **web pairings**: one
+    app on one website (its origin). Pairing is the permission (no separate list). With an Origin header the local token
+    is never accepted. `/status` sends the account email only to pairings whose email switch the owner turned on.
 
 ## Fixed technical choices (from the plan)
 
@@ -52,6 +56,8 @@ Started 2026-11-15. Phases 1, 2, 3 (client library), 4 (away from home: Tailscal
   127.0.0.1:8791 with a token in `%USERPROFILE%\.claudein\local.json`. Never port 8765 (Village's).
 - Keep the Kotlin analyst host's protocol (`signal-lab-egx/analyst-host`) so today's phones work unchanged apart from the
   address. `/hello` keeps answering `"app": "Signal Lab analyst host"` until both apps accept `"ClaudeIn"`.
+- Websites use 127.0.0.1:8791 with a web pairing code, only from the paired origin; the program port checks the Host
+  header and answers CORS only for paired websites (`docs/plan.md` 4.12).
 - Each pairing has its own code (one app on one device). Codes are stored only as hashes and can be revoked one by one.
 - Claude Code runs through the Claude Agent SDK, locked down as the Kotlin host does it, with `ANTHROPIC_API_KEY`
   blanked. It runs the **separately installed** Claude Code (`cli_path`), never the SDK's bundled copy. Only a Claude

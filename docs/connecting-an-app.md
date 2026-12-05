@@ -23,6 +23,7 @@ are the only way Claude touches your app's data.
 | A **Python program on the same PC** | the `claudein_client` library (Step 2A) | `http://127.0.0.1:8791` | a token the library reads for you |
 | A **phone or tablet app** (or a program on another computer) | the HTTP protocol directly (Step 2B) | `https://<PC address>:8790` | a pairing code, plus a pinned certificate |
 | A **program on the same PC in another language** | the HTTP protocol directly (Step 2B, local part) | `http://127.0.0.1:8791` | the token in `%USERPROFILE%\.claudein\local.json` |
+| A **website** opened in a browser on the PC | `client/web/claudein.js` (Step 2C) | `http://127.0.0.1:8791` | a website pairing code |
 
 Never use port 8765 (it belongs to another app on this PC).
 
@@ -187,6 +188,15 @@ fake = FakeClaudeIn().fail("format", "Claude didn't answer in the requested shap
 gets the text out). Make your code take the ask/run function as a parameter so tests can pass `fake.ask` /
 `fake.run` instead.
 
+### Read the status
+
+```python
+info = await claudein_client.status(app="my-app")
+info["claude"]      # {"state", "version", "signed_in", "plan"}
+info["plan_use"]    # {"five_hour": 0.34, "seven_day": 0.12, "resets_at": ...} or None
+info["app"]         # {"id", "name", "points_today", "cap_points", "cap_reached"}
+```
+
 ## Step 2B: phone apps and other languages (the HTTP protocol)
 
 ### Connect
@@ -243,6 +253,63 @@ connection staying open: phones sleep, switch networks and kill apps in the back
 Detached runs can't use the app's own `tools`. Interactive questions from a person should stay `"interactive"` (the
 default) so they go ahead of background work.
 
+## Step 2C: a website
+
+A website can use ClaudeIn only from a browser **on the owner's PC**, and only after the owner pairs that website.
+Its pages call `http://127.0.0.1:8791` directly from the browser; your web server never talks to ClaudeIn.
+
+### Pair
+
+1. The owner opens **Pair a device…** in ClaudeIn, chooses **Website**, types the app's name and the website's address
+   (`https://example.com`; `http://localhost:<port>` also works while you build it), and gets a 10-character code.
+2. The owner types the code into your website's ClaudeIn page. Keep it **in that browser only** (for example
+   `localStorage`), never on your server: it is the key to the owner's Claude.
+3. The first call may make Chrome or Edge ask once whether the site may **access devices on your local network**. The
+   owner clicks Allow. Firefox and Safari: test before you rely on them.
+
+- A code works only from pages of the website it was paired for, never on the phone port, and never in place of the
+  local token. The local token never works from a web page.
+- Always call `127.0.0.1`, not `localhost` (ClaudeIn listens only on 127.0.0.1).
+- ClaudeIn off, the website not paired, and "local network" not allowed all look the same to the page: show **"PC not
+  available"** and a hint to check that ClaudeIn is running and the site is paired.
+
+### Ask a question
+
+Copy `client/web/claudein.js` into your site (it needs no add-ons):
+
+```js
+import { ClaudeIn, ClaudeInUnavailable } from "./claudein.js";
+
+const ci = new ClaudeIn({ app: "my-app", code: localStorage.getItem("claudein-code") });
+try {
+  for await (const e of ci.run({
+    model: "claude-opus-5-5", system: "You are ...", prompt: "...", builtin_tools: [],
+    tools: [{ name: "get_notes", description: "Reads the notes.",
+              input_schema: { type: "object", properties: {} },
+              handler: async (input) => "the notes" }],      // text, or {text, is_error}, or {content, is_error}
+  })) {
+    if (e.type === "working") showStatus(e.what);
+    if (e.type === "text") appendAnswer(e.delta);
+    if (e.type === "done") finish(e);                     // e.ending, e.answer, e.error_kind ...
+  }
+} catch (err) {
+  if (err instanceof ClaudeInUnavailable) showPcNotAvailable();
+  else showError(err.message);                            // ClaudeInError: err.status 400/401/403/429
+}
+```
+
+- `run()` answers each `tool` event with your handler; a handler that throws becomes an error answer for Claude.
+- Leaving the loop early (`break`) stops the run on the PC, unless you sent `detach: true`.
+- `ci.ask({...spec, onText})` returns only the `done` event; `ci.check()`, `ci.status()`, `ci.stop(id)`,
+  `ci.getRun(id)` and `ci.resume(id, after)` map to the routes of the same name.
+- Web pairings count as devices: your runs go ahead of programs' runs, and only your website can read or stop them.
+
+### Show a status screen
+
+`await ci.status()` gives ClaudeIn's version, whether it is busy, Claude Code's version and sign-in, the plan, the
+plan's 5-hour and 7-day use, and your app's plan points today and its cap. The account email is included only if the
+owner switched it on for your pairing.
+
 ## Step 3: handle every way a run can end
 
 A run always ends with one `done` event (the Python client turns it into `Result`). ClaudeIn's own refusals are
@@ -265,7 +332,9 @@ And before any run starts:
 - **ClaudeIn can't be reached** (`ClaudeInUnavailable` in Python, a connection error otherwise): say **"PC not
   available"**. Never fall back to anything else.
 - **400** - your request is wrong (the body says what). Fix the code.
-- **401** - wrong code or token. Phones: ask the owner to pair again. Programs: re-read `local.json` once.
+- **401** - wrong code or token. Phones and websites: ask the owner to pair again. Programs: re-read `local.json` once.
+- **403** from a website - the website isn't paired, its pairing is switched off, or the request didn't go to
+  `127.0.0.1`. In the browser this usually shows as a failed fetch ("PC not available").
 - **403** - this device is switched off, or `app` doesn't match the pairing.
 - **429** - too many wrong codes from this address (blocked for an hour), or, with `detach`, your app already has 10
   detached runs kept on the PC (the `error` text says which).
@@ -286,7 +355,9 @@ And before any run starts:
 6. **Keep secrets out of prompts and tool answers** unless Claude really needs them. ClaudeIn never logs prompts,
    answers or tool data, but they do reach Claude.
 7. **Don't store the pairing code or token anywhere the user can't control**, and never in logs.
-8. **Be patient.** A run may wait in line (you'll get `working` events): phone questions go ahead of program
+8. **Websites:** call `http://127.0.0.1:8791` from the page only, keep the code in the browser, never ask for or use
+   the local token, and pair each browser/website once.
+9. **Be patient.** A run may wait in line (you'll get `working` events): phone questions go ahead of program
    questions, and both go ahead of `background` runs. ClaudeIn itself ends a run that waits more than 10 minutes
    (30 for background runs) or runs more than 15, so don't cut a run off sooner on your side.
 
@@ -303,6 +374,8 @@ Claude, read `<path to ClaudeIn>\docs\connecting-an-app.md`.
 - Python on this PC: `claudein_client` (installed with `pip install -e <path to ClaudeIn>\client`), always with
   `app="<my-app>"`.
 - Phones: ClaudeIn's HTTPS protocol on port 8790, paired with the tray's "Pair a device…".
+- Websites: `client/web/claudein.js` from the page, to `http://127.0.0.1:8791`, paired with "Pair a device…" >
+  Website. The code stays in the browser; never the local token.
 - No API keys and no fallback. If ClaudeIn isn't reachable, show "PC not available".
 - Handle every `error_kind` (rate_limited, service, limit, paused, cap, not_allowed, format, unavailable).
 - Tests use `claudein_client.testing.FakeClaudeIn`, never the real ClaudeIn.
@@ -310,7 +383,9 @@ Claude, read `<path to ClaudeIn>\docs\connecting-an-app.md`.
 
 ## Checklist: is my app connected properly?
 
-- [ ] It uses the right route (client library on the PC, HTTPS + pairing on phones).
+- [ ] It uses the right route (client library on the PC, HTTPS + pairing on phones, `claudein.js` + website pairing
+      for websites).
+- [ ] Websites keep the code in the browser only, call `127.0.0.1`, and show "PC not available" when a call fails.
 - [ ] Every run sends the same `app` name.
 - [ ] Phones pin the certificate after the owner compares the fingerprint.
 - [ ] "ClaudeIn not reachable" shows "PC not available", with no fallback.

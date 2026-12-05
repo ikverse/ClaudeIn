@@ -8,6 +8,9 @@ Version 2 adds pictures in the question (`images`), answers in a set shape (`out
 carry on when the caller goes away (`detach`, `GET /runs/<id>`, `GET /runs/<id>/events`) and background priority
 (`priority`). All of it is optional; a version 1 app works unchanged. Check `features` before using an addition.
 
+Web apps (announced by the features `web` and `status`): websites in a browser on the PC (section 1.1), and
+`GET /status` for every caller.
+
 Later additions, all announced by the feature `timing`: timing facts on `done` (`timing`), a `working` event that says
 "Thinking…", and faster follow-up questions (section 4.1). None of them needs anything from an app.
 
@@ -17,6 +20,7 @@ Later additions, all announced by the feature `timing`: timing facts on `done` (
 |---|---|---|---|
 | Phones and tablets | `https://<PC address>:8790` | TLS with a self-made certificate the device pins by its SHA-256 | `Authorization: Bearer <pairing code>` |
 | Programs on the PC | `http://127.0.0.1:8791` | never leaves the PC | `Authorization: Bearer <token>` from `%USERPROFILE%\.claudein\local.json` |
+| Websites, in a browser on the PC | `http://127.0.0.1:8791` | never leaves the PC; only pages of the paired website | `Authorization: Bearer <website pairing code>` |
 
 - The phone port only accepts this PC, home networks (10.x, 172.16–31.x, 192.168.x, fe80::/10, fc00::/7) and Tailscale
   (100.64.0.0/10, fd7a:115c:a1e0::/48). The local port only accepts this PC.
@@ -27,6 +31,30 @@ Later additions, all announced by the feature `timing`: timing facts on `done` (
 - **The certificate fingerprint** is the SHA-256 of the certificate's DER bytes, as upper-case hex. People compare the
   last 6 characters.
 - If ClaudeIn can't be reached at all, the app says **"PC not available"**. There is no other route to Claude.
+
+### 1.1 Web apps (websites)
+
+- The owner pairs a website in "Pair a device" > **Website**: an app name and the website's address. The pairing is
+  tied to that **origin** (`https://example.com`, or `http://localhost:<port>` while a site is built). It is one app on
+  one website, with a 10-character code like a phone's, kept only as a hash, expiring after 30 minutes if unused.
+  Pairing is the permission: there is no other list.
+- **The Origin rule** (program port): a request with an `Origin` header is let in only if that website has a
+  switched-on web pairing; otherwise **403** with no CORS headers (the browser then shows a failed fetch). It must then
+  carry that website's own code: the local token is never accepted with an `Origin`, a code from another website is
+  401, and web codes are 401 on the phone port. A web caller is treated like a phone: `app` must match its pairing
+  (else 403), and only it can read, resume or stop its runs.
+- **The preflight:** `OPTIONS` from a paired website answers **204** with
+  `Access-Control-Allow-Origin: <origin>`, `Access-Control-Allow-Methods: GET, POST`,
+  `Access-Control-Allow-Headers: Authorization, Content-Type`, `Access-Control-Allow-Private-Network: true`,
+  `Access-Control-Max-Age: 7200` and `Vary: Origin`. Every answer to that website, event streams included, carries
+  `Access-Control-Allow-Origin` and `Vary: Origin`.
+- **Host:** the program port answers only when `Host` is `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise), so a
+  website can't reach it through a name of its own (DNS rebinding). Call `127.0.0.1`.
+- **Wrong codes** from a website count for that website only (blocked for an hour after 20), never against programs.
+  A request with no code at all isn't counted.
+- **The browser's prompt:** Chrome and Edge ask once per site whether it may "access other devices on your local
+  network". The owner must allow it. Firefox and Safari are untested.
+- `client/web/claudein.js` does all of this for a page (see `connecting-an-app.md`, Step 2C).
 
 ## 2. Routes
 
@@ -50,8 +78,11 @@ No code needed. A device reads the certificate here while pairing.
 | `detach` | `POST /runs` takes `detach`; `GET /runs/<id>` and `GET /runs/<id>/events` work |
 | `priority` | `POST /runs` takes `priority` |
 | `timing` | every `done` carries `timing` (3.2), and follow-up questions may be answered by a Claude Code kept open (4.1) |
+| `status` | `GET /status` works |
+| `web` | websites can pair and connect (1.1) |
 
-The list is empty while Claude Code is missing, not yet checked, or not usable. More names will be added; ignore ones you
+The list holds only `status` and `web` while Claude Code is missing, not yet checked, or not usable (those two are
+ClaudeIn's own and are always in `/hello`; `/check` lists only the Claude Code ones). More names will be added; ignore ones you
 don't know.
 
 ### `GET /check`
@@ -60,6 +91,20 @@ don't know.
 ```
 `busy` is true only when ClaudeIn is paused or the line for interactive questions is full. `queue` is how many runs are waiting. `features` is the
 same list as in `/hello`.
+
+### `GET /status`
+How things stand, for an app's status screen. Every caller may ask; programs name their app with `?app=<name>`.
+```json
+{"ok": true, "service": "ClaudeIn", "version": "1.3.0", "busy": false, "paused": false, "queue": 0,
+ "features": ["images", "output_schema", "detach", "priority", "timing"],
+ "claude": {"state": "ok", "version": "2.1.325", "signed_in": true, "plan": "max", "email": "…"},
+ "plan_use": {"five_hour": 0.34, "seven_day": 0.12, "resets_at": 1764950400},
+ "app": {"id": "my-app", "name": "My App", "points_today": 3.5, "cap_points": 20, "cap_reached": false}}
+```
+- `claude.email` is there only for a pairing (phone or website) whose "Account email" switch the owner turned on. It
+  is never logged.
+- `plan_use` is the whole plan's use (0–1) as Claude Code last reported it, or `null` before any run.
+- `app` is missing for a program that didn't send `?app=`. Points are estimates (3.2.1).
 
 ### `POST /runs`
 Asks one question. The answer is a stream of server-sent events (see 3).
@@ -358,5 +403,6 @@ and the 15-minute limit are per question as always. The owner can switch this of
 
 ## 5. What ClaudeIn never keeps
 
+`/status` sends the account email only to pairings whose email switch is on; it is never logged.
 Logs and usage records hold only: time, app, device, model, wait, duration, the kind of ending, and token counts. Never
 codes, tokens, prompts, pictures, schemas, answers or tool data.

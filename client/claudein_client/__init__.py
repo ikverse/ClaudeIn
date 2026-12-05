@@ -9,15 +9,16 @@
         ...                                   # Started, Text, Working, ServerTool, ToolCall, then Done(result)
 
     result = await claudein_client.ask(...)  # the same, just the result
+    info = await claudein_client.status(app="village")  # Claude Code, the plan's use, the app's use today
 
 ClaudeIn not running raises ClaudeInUnavailable ("PC not available"). There is no API-key fallback.
 For tests, claudein_client.testing.FakeClaudeIn has the same run() and ask().
 """
 
 from ._client import (ClaudeInError, ClaudeInUnavailable, Done, Event, Image, Result, RunState, ServerTool, Started,
-                      Text, Tool, ToolCall, Working, ask, get_run, resume, run)
+                      Text, Tool, ToolCall, Working, ask, get_run, resume, run, status)
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
-__all__ = ["run", "ask", "get_run", "resume", "RunState", "Tool", "Image", "Result", "Event", "Started", "Text",
-           "Working", "ServerTool", "ToolCall", "Done", "ClaudeInUnavailable", "ClaudeInError", "__version__"]
+__all__ = ["run", "ask", "get_run", "resume", "status", "RunState", "Tool", "Image", "Result", "Event", "Started",
+           "Text", "Working", "ServerTool", "ToolCall", "Done", "ClaudeInUnavailable", "ClaudeInError", "__version__"]

@@ -470,6 +470,31 @@ host"`. No phone app reads the `protocol` number (checked in `signal-lab-egx` an
 - **8c (not approved yet):** `effort`, `GET /models`, `limits` in `/check`, and (only if the owner agrees, since points
   aren't sent to apps today) `cap_left`.
 
+### 4.12 Web apps: websites in a browser on the PC (phase 9)
+**Why:** websites (a first one is a hub site the owner uses) want the owner's Claude the way phones and programs have
+it. A page can't read `local.json`, browsers block calls that carry a code unless the server answers CORS, and they
+reject the phone port's self-made certificate. Nothing here is specific to one website.
+- **Route:** the program port only (`127.0.0.1:8791`, plain HTTP; browsers treat 127.0.0.1 as a secure place, so an
+  https page may call it). The phone port is unchanged and refuses web codes.
+- **Pairing is the permission:** "Pair a device" > Website takes an app name and the website's address (its origin:
+  `https://…`, or `http://localhost…` while a site is built). There is no separate allow list: a request with an
+  `Origin` header is let in only if that origin has a switched-on, unexpired web pairing; otherwise 403, with no CORS
+  headers. Switch-off and Forget remove access at once.
+- **Who is asking:** with an `Origin`, only a web pairing for that same origin; never the local token. A web caller is
+  treated like a phone (its app only, its runs only, ahead of programs in the queue).
+- **Browser checks:** `OPTIONS` from a paired origin answers 204 with Allow-Origin, Methods `GET, POST`, Headers
+  `Authorization, Content-Type`, `Access-Control-Allow-Private-Network: true` and Max-Age 7200; every answer to it
+  (event streams too, through `on_response_prepare`) carries Allow-Origin and `Vary: Origin`.
+- **DNS rebinding:** the program port requires `Host` to be `127.0.0.1:<port>` or `localhost:<port>`, for every caller.
+- **Wrong codes:** counted per website (`web:<origin>`) apart from programs (`local`), so a website can never lock
+  programs out; a request with no code at all is not counted.
+- **`GET /status`** (every caller): ClaudeIn's version, busy/queue, `features`, Claude Code's state, version, sign-in
+  and plan, the plan's use, and the app's points today and cap (`?app=` for programs). The account email only for a
+  pairing whose email switch is on (off by default); never logged. `/check` is unchanged.
+- **`/hello`** adds `status` and `web` to `features` (always, as ClaudeIn itself offers them).
+- **Clients:** `claudein_client.status()`; `client/web/claudein.js` (check, status, run with tool answers, ask, stop,
+  getRun, resume).
+
 ## 5. Phases (each approved on its own)
 
 ### Phase 1: the service (tray, pairing, queue, usage), compatible with today's phones
@@ -613,6 +638,15 @@ wait; the client and the fake; Village's own ClaudeIn tests. **Not yet done:** a
 picking the run up again.
 
 ### Phase 8c: effort, models, limits, cap_left (not approved yet)
+
+### Phase 9: web apps (approved 2026-12-05, version 1.3.0)
+Section 4.12. Web pairings (`pairing.py`), the browser gate, web callers and `/status` (`server.py`), the pairing
+window's Phone app / Website choice and the email switch (`windows.py`), `claudein_client.status()`,
+`client/web/claudein.js`, and the docs. **Checked** (`tests/test_web.py`): an unpaired website, the preflight, CORS on
+JSON and streams, the Host rule, the local token refused from a page, a code from another website or on the phone
+port, switch-off, app mismatch, tools answered by the page, run ownership, wrong codes per website and no-code
+requests, `/status` for each caller and the email switch, `/check` unchanged. **Not yet done:** a real browser
+(Chrome/Edge's local-network prompt; Firefox and Safari untested).
 
 ## 6. Later changes in the Signal Lab apps (belong to `signal-lab-egx`, need their own approval there)
 
