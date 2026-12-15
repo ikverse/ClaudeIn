@@ -21,9 +21,9 @@ from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidgetItem,
                                QTableWidgetItem, QVBoxLayout, QWidget)
-from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, ComboBox, MessageBoxBase, EditableComboBox,
+from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, ComboBox, MessageBoxBase, 
                             FluentIcon, FluentWindow, IconWidget, InfoBar, InfoBarPosition, LineEdit, ListWidget,
-                            MessageBox, NavigationItemPosition, PrimaryPushButton, ProgressBar, PushButton, RoundMenu,
+                            MessageBox, NavigationDisplayMode, PrimaryPushButton, ProgressBar, PushButton, RoundMenu,
                             ScrollArea, SearchLineEdit, SegmentedWidget, SimpleCardWidget, StrongBodyLabel,
                             SubtitleLabel, SwitchButton, TableWidget, TitleLabel, TransparentPushButton,
                             TransparentToolButton, isDarkTheme, themeColor)
@@ -1034,6 +1034,47 @@ class ConnectPanel(SimpleCardWidget):
         self.pair.refresh()
 
 
+KIND_ICON = {"Phone": FluentIcon.PHONE, "Website": FluentIcon.GLOBE, "Key": FluentIcon.CERTIFICATE}
+
+
+class AppRow(QWidget):
+    """One row of the Apps list: how it connects (icon), the name in bold with a short grey line under it, and
+    today's points (and the cap, when it has one) on the right. The list paints the selection behind it."""
+
+    def __init__(self, a: dict):
+        super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)  # clicks reach the list
+        h = QHBoxLayout(self)
+        h.setContentsMargins(14, 8, 12, 8)
+        h.setSpacing(12)
+        first = a["via"].split(" · ")[0]
+        ic = IconWidget(KIND_ICON.get(first, FluentIcon.COMMAND_PROMPT))
+        ic.setFixedSize(20, 20)
+        h.addWidget(ic)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        self.name = StrongBodyLabel(a["name"])
+        f = self.name.font()
+        f.setPixelSize(15)
+        self.name.setFont(f)
+        col.addWidget(self.name)
+        self.via = CaptionLabel(a["via"])
+        self.via.setTextColor(QColor(96, 96, 96), QColor(170, 170, 170))
+        col.addWidget(self.via)
+        h.addLayout(col, 1)
+        right = QVBoxLayout()
+        right.setSpacing(1)
+        self.points = BodyLabel(f"{a['points']:.1f} pts")
+        self.points.setAlignment(Qt.AlignmentFlag.AlignRight)
+        right.addWidget(self.points)
+        if a["cap"] is not None:
+            cap = CaptionLabel(f"cap {a['cap']:g}")
+            cap.setTextColor(QColor(96, 96, 96), QColor(170, 170, 170))
+            cap.setAlignment(Qt.AlignmentFlag.AlignRight)
+            right.addWidget(cap)
+        h.addLayout(right)
+
+
 class AppsPage(Page):
     """Every app in one list; the one picked shows its connections, today's use, its limits and its usage. Adding
     a phone, a website or a key is the Connect button."""
@@ -1126,13 +1167,15 @@ class AppsPage(Page):
             self.list.clear()
             for a in shown:
                 cap = "no cap" if a["cap"] is None else f"cap {a['cap']:g}"
-                item = QListWidgetItem(f"{a['name']}\n{a['via']} · {a['points']:.1f} points today · {cap}")
+                item = QListWidgetItem()
                 item.setData(Qt.ItemDataRole.UserRole, a["id"])
-                item.setSizeHint(QSize(0, 54))
+                item.setToolTip(f"{a['name']} · {a['via']} · {a['points']:.1f} points today · {cap}")
+                item.setSizeHint(QSize(0, 62))
                 self.list.addItem(item)
+                self.list.setItemWidget(item, AppRow(a))
                 if a["id"] == self.selected and not self.connect.isVisible():
                     self.list.setCurrentItem(item)
-            self.list.setFixedHeight(max(1, len(shown)) * 56 + 6)
+            self.list.setFixedHeight(max(1, len(shown)) * 64 + 6)
             self.list.blockSignals(False)
 
         if not self.connect.isVisible():
@@ -2163,8 +2206,10 @@ class SettingsWindow(GlassMixin, FluentWindow):
         self.settings = SettingsPage(svc, restart, quit_)
         self.addSubInterface(self.overview, FluentIcon.HOME, "Overview")
         self.addSubInterface(self.apps, FluentIcon.APPLICATION, "Apps")
-        self.addSubInterface(self.settings, FluentIcon.SETTING, "Settings", NavigationItemPosition.BOTTOM)
+        self.addSubInterface(self.settings, FluentIcon.SETTING, "Settings")
         self.navigationInterface.setExpandWidth(200)
+        # the menu stays open with its names; it folds to icons only below about 700 pixels, so the page still fits
+        self.navigationInterface.setMinimumExpandWidth(700)
         self.stackedWidget.currentChanged.connect(lambda _: self.refresh())
 
     def open(self, page: str = "overview") -> None:
@@ -2173,12 +2218,19 @@ class SettingsWindow(GlassMixin, FluentWindow):
         if not self.isVisible():
             self.showNormal()
             center(self, 1200, 800)
+            self.expand_menu()
         self.showNormal()
         if page == "connect":
             self.apps.show_connect()
         self.refresh()
         self.raise_()
         self.activateWindow()
+
+    def expand_menu(self) -> None:
+        """Opens the side menu with its names (the ☰ button still folds it)."""
+        panel = self.navigationInterface.panel
+        if panel.displayMode != NavigationDisplayMode.EXPAND and self.width() >= 700:
+            panel.expand(useAni=False)
 
     def refresh(self) -> None:
         if self.isVisible():
@@ -2236,14 +2288,11 @@ class PairForm(QWidget):
         self.intro.setWordWrap(True)
         a.addWidget(self.intro)
         a.addWidget(StrongBodyLabel("App"))
-        self.app = EditableComboBox()
-        self.app.addItems(["Signal Lab", "Signal Lab EGX"])
-        self.app.setText("Signal Lab")
+        self.app = LineEdit()
         a.addWidget(self.app)
         self.device_title = StrongBodyLabel("Device")
         a.addWidget(self.device_title)
         self.device = LineEdit()
-        self.device.setText("Phone")
         a.addWidget(self.device)
         self.set_kind(False)
         make = PrimaryPushButton(FluentIcon.ADD, "Make a code")
@@ -2334,10 +2383,11 @@ class PairForm(QWidget):
             self.device.setPlaceholderText("https://example.com")
         else:
             self.intro.setText("Which app, on which device? Each pairing is one app on one device.")
-            self.app.setText("Signal Lab")
+            self.app.setText("")
+            self.app.setPlaceholderText("The app's name, such as Signal Lab")
             self.device_title.setText("Device")
-            self.device.setText("Phone")
-            self.device.setPlaceholderText("")
+            self.device.setText("")
+            self.device.setPlaceholderText("Such as Fold7")
 
     def _make(self) -> None:
         app_name, device = self.app.text().strip(), self.device.text().strip()

@@ -44,6 +44,23 @@ def window(qapp, svc):
     w.close()
 
 
+async def test_the_side_menu_opens_with_its_names_and_settings_is_third(window):
+    from qfluentwidgets import NavigationDisplayMode
+
+    window.open("overview")
+    assert window.navigationInterface.panel.displayMode == NavigationDisplayMode.EXPAND
+    keys = [k for k in window.navigationInterface.panel.items]
+    assert keys[:3] == ["overview", "apps", "settings"]
+
+
+async def test_the_pair_form_starts_empty(qapp, svc):
+    from claudein.windows import PairForm
+
+    f = PairForm(svc)
+    f.set_kind(False)
+    assert f.app.text() == "" and f.device.text() == "" and "Signal Lab" in f.app.placeholderText()
+
+
 async def test_every_name_opens_the_page_it_names(window):
     for name, page in (("overview", window.overview), ("apps", window.apps), ("settings", window.settings),
                        ("home", window.overview), ("claude", window.settings), ("general", window.settings),
@@ -85,11 +102,11 @@ async def test_apps_lists_busy_apps_first_and_folds_quiet_ones(window, svc):
     window.open("apps")
     page = window.apps
     page.refresh()
-    names = [page.list.item(i).text().split("\n")[0] for i in range(page.list.count())]
+    names = [page.list.itemWidget(page.list.item(i)).name.text() for i in range(page.list.count())]
     assert names[0] == svc.pairings.app_name("village")  # the busiest today
     assert svc.pairings.app_name("astro") not in names and "Quiet for 30+ days (1)" in page.quiet_b.text()
     page._toggle_quiet()
-    names = [page.list.item(i).text().split("\n")[0] for i in range(page.list.count())]
+    names = [page.list.itemWidget(page.list.item(i)).name.text() for i in range(page.list.count())]
     assert svc.pairings.app_name("astro") in names
 
     page.search.setText("signal")
