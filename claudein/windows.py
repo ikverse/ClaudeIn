@@ -17,15 +17,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPixmap
-from PySide6.QtWidgets import (QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
-from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, EditableComboBox, FluentIcon, FluentWidget,
-                            FluentWindow, IconWidget, InfoBar, InfoBarPosition, LineEdit, MessageBox,
-                            NavigationItemPosition, PrimaryPushButton, ProgressBar, PushButton, ScrollArea,
-                            SegmentedWidget, SimpleCardWidget, StrongBodyLabel, SubtitleLabel, SwitchButton,
-                            TableWidget, TitleLabel, isDarkTheme)
+from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidgetItem,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
+from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, ComboBox, MessageBoxBase, EditableComboBox,
+                            FluentIcon, FluentWindow, IconWidget, InfoBar, InfoBarPosition, LineEdit, ListWidget,
+                            MessageBox, NavigationItemPosition, PrimaryPushButton, ProgressBar, PushButton, RoundMenu,
+                            ScrollArea, SearchLineEdit, SegmentedWidget, SimpleCardWidget, StrongBodyLabel,
+                            SubtitleLabel, SwitchButton, TableWidget, TitleLabel, TransparentPushButton,
+                            TransparentToolButton, isDarkTheme, themeColor)
 
 from . import autostart, tailscale, tls
 from .apikeys import KNOWN_MODELS
@@ -170,7 +171,12 @@ class Page(ScrollArea):
         self.v.setContentsMargins(36, 20, 36, 36)
         self.v.setSpacing(10)
         self.v.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.v.addWidget(TitleLabel(title))
+        self.head = QHBoxLayout()  # the title, and buttons a page puts at its right
+        self.head.setSpacing(10)
+        self.title = TitleLabel(title)
+        self.head.addWidget(self.title)
+        self.head.addStretch(1)
+        self.v.addLayout(self.head)
         self.setWidget(self.body)
         self.setWidgetResizable(True)
         self.setStyleSheet("QScrollArea{border:none;background:transparent}")
@@ -178,6 +184,124 @@ class Page(ScrollArea):
 
     def refresh(self) -> None:
         pass
+
+
+class Section(QWidget):
+    """A part of a page: a column of cards, with its own refresh."""
+
+    def __init__(self):
+        super().__init__()
+        self.v = QVBoxLayout(self)
+        self.v.setContentsMargins(0, 0, 0, 0)
+        self.v.setSpacing(10)
+
+    def refresh(self) -> None:
+        pass
+
+    def _info(self, ok: bool, title: str, text: str) -> None:
+        (InfoBar.success if ok else InfoBar.error)(title, text, duration=6000 if ok else -1,
+                                                   position=InfoBarPosition.TOP, parent=self.window())
+
+
+MONO = "Cascadia Mono, Consolas"
+
+
+def copy_button(value: "str | Callable[[], str | None]" = "", text: str = "Copy") -> PushButton:
+    """A button that copies a value (or what a function gives) and says "Copied ✓" for a moment.
+
+    A function rather than a PushButton subclass: qfluentwidgets' constructors call self.__init__ again."""
+    b = PushButton(FluentIcon.COPY, text)
+    b.setMinimumWidth(104)
+    timer = QTimer(b)
+    timer.setSingleShot(True)
+    timer.setInterval(1500)
+    timer.timeout.connect(lambda: b.setText(text))
+
+    def copy() -> None:
+        v = value() if callable(value) else value
+        if v:
+            QGuiApplication.clipboard().setText(v)
+            b.setText("Copied ✓")
+            timer.start()
+
+    b.clicked.connect(copy)
+    return b
+
+
+class CopyField(QWidget):
+    """A name, the value in a box you can select, and a Copy button."""
+
+    def __init__(self, label: str, value: str = "", label_width: int = 190):
+        super().__init__()
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(10)
+        self.label = BodyLabel(label)
+        self.label.setFixedWidth(label_width)
+        h.addWidget(self.label)
+        self.edit = LineEdit()
+        self.edit.setReadOnly(True)
+        self.edit.setFont(QFont(MONO))
+        self.edit.setText(value)
+        h.addWidget(self.edit, 1)
+        self.copy = copy_button(self.edit.text)
+        h.addWidget(self.copy)
+
+    def set_value(self, value: str) -> None:
+        if self.edit.text() != value:
+            self.edit.setText(value)
+            self.edit.setCursorPosition(0)
+
+
+def switch(on_text: str = "On", off_text: str = "Off", checked: bool = False) -> SwitchButton:
+    s = SwitchButton()
+    s.setOnText(on_text)
+    s.setOffText(off_text)
+    s.setChecked(checked)
+    return s
+
+
+def set_checked(w, on: bool) -> None:
+    """Shows a value on a switch without acting on it."""
+    if w.isChecked() != on:
+        w.blockSignals(True)
+        w.setChecked(on)
+        w.blockSignals(False)
+
+
+def local_address(svc: "Service") -> str:
+    return f"http://127.0.0.1:{svc.local_port or svc.settings.local_port}"
+
+
+def far_address(svc: "Service") -> str | None:
+    """The other-devices address, when that switch is on and it is open."""
+    return svc.remote_address if svc.settings.remote_keys and svc.remote_address else None
+
+
+def plan_colour(pct: int) -> QColor:
+    """The plan bar: the accent colour, orange from 80%, red from 95%."""
+    if pct >= 95:
+        return QColor("#E81123") if not isDarkTheme() else QColor("#FF99A4")
+    if pct >= 80:
+        return QColor("#C75000") if not isDarkTheme() else QColor("#FFB44C")
+    return themeColor()
+
+
+def paint_plan_bar(bar: ProgressBar, pct: int) -> None:
+    c = plan_colour(pct)
+    bar.setCustomBarColor(c, c)
+    bar.setValue(pct)
+
+
+def resets_text(plan: dict | None, now: float | None = None) -> str:
+    """"resets in 1 h 12 min (at 18:40)", when Claude said when; else ""."""
+    at = (plan or {}).get("resets_at")
+    now = time.time() if now is None else now
+    if not isinstance(at, (int, float)) or at <= now:
+        return ""
+    mins = int((at - now) // 60)
+    wait = f"{mins // 60} h {mins % 60} min" if mins >= 60 else f"{max(1, mins)} min"
+    return f"resets in {wait} (at {time.strftime('%H:%M', time.localtime(at))})"
 
 
 def status_line(st: dict) -> str:
@@ -210,7 +334,9 @@ def plan_text(plan: dict | None) -> tuple[int, str]:
         return 0, "No numbers yet. They come with the first question."
     five = round(plan["five_hour"] * 100)
     week = plan.get("seven_day")
-    tail = f" · week {round(week * 100)}%" if isinstance(week, (int, float)) else ""
+    resets = resets_text(plan)
+    tail = (f" · {resets}" if resets else "") + (f" · this week {round(week * 100)}%"
+                                                 if isinstance(week, (int, float)) else "")
     return five, f"{five}% used{tail}"
 
 
@@ -226,48 +352,162 @@ def seconds(ms: int | None) -> str:
 
 # --- pages ---------------------------------------------------------------------------------------------------------------
 
-class HomePage(Page):
+def headline(st: dict) -> tuple[str, str]:
+    """The Overview's title and the line under it."""
+    if st["paused"]:
+        title = "Paused"
+    elif st["problems"]:
+        title = "Needs attention"
+    elif st["working"]:
+        title = "Working"
+    else:
+        title = "Ready"
+    w, q = st["working"], st["waiting"]
+    now = ("Nothing working, nothing waiting" if not (w or q) else
+           f"Working on {w}, {q} waiting")
+    return title, f"{now} · up to {st.get('workers', 2)} at once"
+
+
+class OverviewPage(Page):
+    """What matters at a glance: running or not, the plan, the account, today's busiest apps, the addresses."""
+
     def __init__(self, svc: "Service"):
-        super().__init__("home", "Home")
+        super().__init__("overview", "Ready")
         self.svc = svc
-        self.status = SubtitleLabel("")
-        self.v.addWidget(self.status)
-        plan = SimpleCardWidget()
-        pv = QVBoxLayout(plan)
-        pv.setContentsMargins(16, 12, 16, 12)
-        pv.addWidget(StrongBodyLabel("Plan · 5-hour window"))
-        self.bar = ProgressBar()
-        pv.addWidget(self.bar)
-        self.plan_words = CaptionLabel("")
-        pv.addWidget(self.plan_words)
-        self.v.addWidget(plan)
+        self.pause_b = PushButton(FluentIcon.PAUSE, "Pause all")
+        self.pause_b.clicked.connect(self._pause)
+        self.head.addWidget(self.pause_b)
+        self.sub = BodyLabel("")
+        self.v.addWidget(self.sub)
+
+        # a problem, only when there is one
+        self.problem_card, pv = card()
+        self.problem_text = BodyLabel("")
+        self.problem_text.setWordWrap(True)
+        self.problem_text.setTextColor("#c42b1c", "#ff99a4")
+        pv.addWidget(self.problem_text)
         self.setup_b = PrimaryPushButton(FluentIcon.PEOPLE, "Set up Claude…")
-        self.setup_b.clicked.connect(lambda: self.window().open("claude"))
-        self.claude = row(FluentIcon.ROBOT, "Claude Code", "", self.setup_b)
-        self.claude_text = CaptionLabel("")
-        self.claude_text.setWordWrap(True)
-        self.claude.layout().itemAt(1).layout().addWidget(self.claude_text)
-        self.v.addWidget(self.claude)
-        self.v.addWidget(StrongBodyLabel("Questions now"))
-        self.runs_box = QVBoxLayout()
-        self.v.addLayout(self.runs_box)
+        self.setup_b.clicked.connect(lambda: self.window().open("settings"))
+        pv.addWidget(self.setup_b, 0, Qt.AlignmentFlag.AlignLeft)
+        self.v.addWidget(self.problem_card)
+
+        # the plan and the account, side by side
+        two = QHBoxLayout()
+        two.setSpacing(12)
+        self.pct = SubtitleLabel("")
+        plan_head = QHBoxLayout()
+        plan_head.addWidget(StrongBodyLabel("Plan"))
+        plan_head.addWidget(CaptionLabel("5-hour window"))
+        plan_head.addStretch(1)
+        plan_head.addWidget(self.pct)
+        self.bar = ProgressBar()
+        self.plan_words = CaptionLabel("")
+        self.plan_words.setWordWrap(True)
+        two.addWidget(card(plan_head, self.bar, self.plan_words)[0], 1)
+        self.claude_ok = CaptionLabel("")
+        manage = TransparentPushButton("Manage")
+        manage.clicked.connect(lambda: self.window().open("settings"))
+        claude_head = QHBoxLayout()
+        claude_head.addWidget(StrongBodyLabel("Claude"))
+        claude_head.addWidget(self.claude_ok)
+        claude_head.addStretch(1)
+        claude_head.addWidget(manage)
+        self.account = BodyLabel("")
+        self.account.setWordWrap(True)
+        self.version = CaptionLabel("")
+        two.addWidget(card(claude_head, self.account, self.version)[0], 1)
+        self.v.addLayout(two)
+
+        # today's busiest apps
+        all_b = TransparentPushButton("All apps")
+        all_b.clicked.connect(lambda: self.window().open("apps"))
+        today_head = QHBoxLayout()
+        today_head.addWidget(StrongBodyLabel("Today"))
+        today_head.addStretch(1)
+        today_head.addWidget(all_b)
+        self.today = QGridLayout()
+        self.today.setHorizontalSpacing(12)
+        self.today.setVerticalSpacing(8)
+        self.today.setColumnStretch(1, 1)
+        self.v.addWidget(card(today_head, self.today)[0])
+        self._today_shape = None
+
+        # the addresses
+        note = CaptionLabel("Paste these into an app's “Base URL”. Apps that know ClaudeIn find ClaudeIn by "
+                            "themselves.")
+        note.setWordWrap(True)
+        self.here = CopyField("Apps on this PC")
+        self.here_v1 = CopyField("OpenAI-style, this PC")
+        self.far = CopyField("Other devices")
+        self.far_v1 = CopyField("OpenAI-style, other devices")
+        self.v.addWidget(card(StrongBodyLabel("Addresses"), note, self.here, self.here_v1, self.far,
+                              self.far_v1)[0])
+
+    def _pause(self) -> None:
+        self.svc.scheduler.set_paused(not self.svc.settings.paused)
+        self.refresh()
 
     def refresh(self) -> None:
-        st = self.svc.status()
-        self.status.setText(status_line(st))
-        pct, words = plan_text(st["plan"])
-        self.bar.setValue(pct)
-        self.plan_words.setText(words + "  (for the whole Claude plan)")
-        self.claude_text.setText(claude_line(st))
+        svc = self.svc
+        st = svc.status()
+        title, sub = headline(dict(st, workers=svc.settings.workers))
+        self.title.setText(title)
+        self.sub.setText(sub)
+        self.pause_b.setText("Resume" if st["paused"] else "Pause all")
+        self.pause_b.setIcon(FluentIcon.PLAY if st["paused"] else FluentIcon.PAUSE)
+
+        self.problem_text.setText("\n".join(st["problems"]))
+        self.problem_card.setVisible(bool(st["problems"]) or st["claude"]["needs_setup"])
         self.setup_b.setVisible(st["claude"]["needs_setup"])
-        clear(self.runs_box)
-        s = self.svc.scheduler
-        items = [(r, "working") for r, _ in s.running.values()] + [(r, "waiting") for r in s.waiting]
-        if not items:
-            self.runs_box.addWidget(CaptionLabel("None right now."))
-        for r, what in items:
-            self.runs_box.addWidget(row(FluentIcon.PHONE if r.is_phone else FluentIcon.HOME, r.device_label,
-                                        f"{what} · {r.spec.model} · asked {when(r.asked_at)}", None))
+        if st["claude"]["needs_setup"] and not st["problems"]:
+            self.problem_text.setText("Claude isn't set up yet.")
+
+        pct, words = plan_text(st["plan"])
+        paint_plan_bar(self.bar, pct)
+        self.pct.setText(f"{pct}%" if st["plan"] else "")
+        if st["plan"]:  # the percent is in the corner; the rest goes under the bar
+            rest = words.split(" · ", 1)[1] if " · " in words else ""
+            self.plan_words.setText(rest or "For the whole Claude plan.")
+        else:
+            self.plan_words.setText(words)
+
+        c = st["claude"]
+        good = c["state"] == "ok" and st["signed_in"] is True
+        self.claude_ok.setText("✓ working" if good else "✗ needs attention")
+        self.claude_ok.setTextColor(QColor("#0f7b0f") if good else QColor("#c42b1c"),
+                                    QColor("#6ccb5f") if good else QColor("#ff99a4"))
+        if c["email"] and st["signed_in"] is True:
+            self.account.setText(c["email"] + (f" · {c['plan']}" if c["plan"] else ""))
+        else:
+            self.account.setText("Not signed in" if st["signed_in"] is False else "Account not checked yet")
+        self.version.setText(f"Claude Code {c['version']}" if c["version"] else "Claude Code " + STATE_WORDS.get(
+            c["state"], ""))
+
+        rows = sorted(((r["plan_points"], svc.pairings.app_name(r["key"]))
+                       for r in svc.usage.breakdown(start_of_today(), None, "app")
+                       if r["key"] != "claudein" and r["plan_points"] > 0), reverse=True)[:3]
+        shape = tuple((n, round(p, 1)) for p, n in rows)
+        if shape != self._today_shape:
+            self._today_shape = shape
+            clear(self.today)
+            if not rows:
+                self.today.addWidget(CaptionLabel("No questions yet today."), 0, 0, 1, 3)
+            top = rows[0][0] if rows else 1
+            for i, (points, name) in enumerate(rows):
+                bar = ProgressBar()
+                bar.setValue(max(1, round(100 * points / top)))
+                self.today.addWidget(BodyLabel(name), i, 0)
+                self.today.addWidget(bar, i, 1)
+                self.today.addWidget(CaptionLabel(f"{points:.1f} points"), i, 2)
+
+        here = local_address(svc)
+        self.here.set_value(here)
+        self.here_v1.set_value(here + "/v1")
+        far = far_address(svc)
+        for w, v in ((self.far, far), (self.far_v1, far and far + "/v1")):
+            w.setVisible(bool(v))
+            if v:
+                w.set_value(v)
 
 
 def hbox(*widgets: QWidget) -> QWidget:
@@ -286,22 +526,22 @@ def go(coro) -> None:
     asyncio.ensure_future(coro)
 
 
-class ClaudePage(Page):
-    """Step 1: Claude Code on this PC. Step 2: the Claude account whose plan ClaudeIn uses. Then the safety net."""
+class ClaudePage(Section):
+    """Settings, Claude: Claude Code on this PC, the Claude account whose plan ClaudeIn uses, and (folded away) the
+    versions seen and the safety net."""
 
     def __init__(self, svc: "Service"):
-        super().__init__("claude", "Claude")
+        super().__init__()
         self.svc = svc
-        intro = BodyLabel("ClaudeIn answers your apps with Claude Code on this PC, signed in with the Claude account you "
-                          "choose. What your apps ask counts against that account's plan.")
-        intro.setWordWrap(True)
-        self.v.addWidget(intro)
 
         self.download_b = PrimaryPushButton(FluentIcon.LINK, "Open download page")
         self.download_b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(INSTALL_PAGE)))
+        self.path_b = copy_button(lambda: str(self.svc.claude.path) if self.svc.claude.path else None, "Copy path")
         self.check_b = PushButton(FluentIcon.SYNC, "Check again")
         self.check_b.clicked.connect(lambda: go(self.svc.recheck_claude()))
-        self.step1 = row(FluentIcon.ROBOT, "1 · Claude Code", "Checking…", hbox(self.download_b, self.check_b))
+        self.step1 = row(FluentIcon.ROBOT, "Claude Code", "Checking…",
+                         hbox(self.download_b, self.path_b, self.check_b))
+        self.step1.caption.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.v.addWidget(self.step1)
 
         self.sign_b = PrimaryPushButton(FluentIcon.PEOPLE, "Sign in with Claude")
@@ -310,7 +550,7 @@ class ClaudePage(Page):
         self.switch_b.clicked.connect(lambda: go(self._switch()))
         self.out_b = PushButton(FluentIcon.CLOSE, "Sign out")
         self.out_b.clicked.connect(lambda: go(self.svc.sign_out()))
-        self.step2 = row(FluentIcon.PEOPLE, "2 · Claude account", "…", hbox(self.sign_b, self.switch_b, self.out_b))
+        self.step2 = row(FluentIcon.PEOPLE, "Claude account", "…", hbox(self.sign_b, self.switch_b, self.out_b))
         self.v.addWidget(self.step2)
 
         self.waiting = SimpleCardWidget()
@@ -334,19 +574,24 @@ class ClaudePage(Page):
         self.own_login.setOnText("On")
         self.own_login.setOffText("Off")
         self.own_login.checkedChanged.connect(lambda on: go(self.svc.set_own_login(on)))
-        self.v.addWidget(row(FluentIcon.CERTIFICATE, "Its own Claude login",
-                             "On: ClaudeIn keeps its own sign-in, so it can use a different account from the one you use "
-                             "in a terminal. Off: it uses the sign-in of Claude Code on this PC.", self.own_login))
+        self.v.addWidget(row(FluentIcon.CERTIFICATE, "Separate sign-in",
+                             "On: ClaudeIn keeps its own sign-in, so it can use a different account from the one in "
+                             "your terminal. Off: it uses the sign-in of Claude Code on this PC.", self.own_login))
 
-        self.v.addSpacing(8)
-        self.v.addWidget(StrongBodyLabel("Claude Code versions ClaudeIn has seen"))
+        # folded away: the versions seen and the known-good copy
+        self.advanced_b = TransparentPushButton(FluentIcon.CHEVRON_RIGHT_MED, "Advanced: Claude Code versions and a "
+                                                                              "backup copy")
+        self.advanced_b.clicked.connect(lambda: self._fold(not self.advanced.isVisible()))
+        self.v.addWidget(self.advanced_b, 0, Qt.AlignmentFlag.AlignLeft)
+        self.advanced = QWidget()
+        av = QVBoxLayout(self.advanced)
+        av.setContentsMargins(0, 0, 0, 0)
+        av.setSpacing(8)
+        av.addWidget(StrongBodyLabel("Claude Code versions ClaudeIn has seen"))
         self.versions_box = QVBoxLayout()
         self.versions_box.setSpacing(8)
-        self.v.addLayout(self.versions_box)
+        av.addLayout(self.versions_box)
         self._shape = None
-
-        self.v.addSpacing(8)
-        self.v.addWidget(StrongBodyLabel("Advanced"))
         self.own_b = PushButton(FluentIcon.DOWNLOAD, f"Download {KNOWN_GOOD}…")
         self.own_b.clicked.connect(self._download)
         self.installed_b = PushButton(FluentIcon.HOME, "Use the one on this PC")
@@ -357,10 +602,16 @@ class ClaudePage(Page):
                             "Anthropic's checksum and signature, and never updates itself. Your own Claude Code isn't "
                             "touched.", hbox(self.own_b, self.installed_b))
         self.copy_base = self.copy_row.caption.text()
-        self.v.addWidget(self.copy_row)
+        av.addWidget(self.copy_row)
         self.progress = ProgressBar()
         self.progress.hide()
-        self.v.addWidget(self.progress)
+        av.addWidget(self.progress)
+        self.v.addWidget(self.advanced)
+        self.advanced.hide()
+
+    def _fold(self, open_: bool) -> None:
+        self.advanced.setVisible(open_)
+        self.advanced_b.setIcon(FluentIcon.CHEVRON_DOWN_MED if open_ else FluentIcon.CHEVRON_RIGHT_MED)
 
     # --- actions ---------------------------------------------------------------------------------------------------------
 
@@ -419,6 +670,7 @@ class ClaudePage(Page):
             text = c.explain() or ""
         self.step1.caption.setText(text)
         self.download_b.setVisible(state in ("missing", "broken", "too_old"))
+        self.path_b.setVisible(c.path is not None)
 
         waiting = c.login.state == "waiting"
         usable = state == "ok"
@@ -486,110 +738,419 @@ class ClaudePage(Page):
         elif c.install.state == "failed":
             extra = "\nLast try failed: " + (c.install.error or "")
         self.copy_row.caption.setText(self.copy_base + extra)
+        if busy and not self.advanced.isVisible():
+            self._fold(True)  # a download going on is never hidden
         self.progress.setVisible(busy)
         if busy and c.install.total:
             self.progress.setValue(min(100, round(100 * c.install.done / c.install.total)))
 
 
-class DevicesPage(Page):
-    def __init__(self, svc: "Service", open_pairing: Callable[[], None]):
-        super().__init__("devices", "Connected apps")
+QUIET_S = 30 * 86400  # an app with nothing for this long folds away on the Apps page
+
+
+def app_infos(svc: "Service", now: float | None = None) -> list[dict]:
+    """Every app, for the Apps list: how it connects, today's points, its cap, and whether it is quiet (nothing for
+    30 days). The busiest first."""
+    p, u = svc.pairings, svc.usage
+    now = time.time() if now is None else now
+    today = {r["key"]: r["plan_points"] for r in u.breakdown(start_of_today(now), None, "app")}
+    recent = {r["key"] for r in u.breakdown(now - QUIET_S, None, "app")}
+    by_app: dict[str, list] = {}
+    for d in p.devices.values():
+        by_app.setdefault(d.app_id, []).append(d)
+    ids = [a for a in dict.fromkeys(list(by_app) + list(p.apps) + sorted(recent)) if a != "claudein"]
+    out = []
+    for aid in ids:
+        devices = by_app.get(aid, [])
+        kinds = list(dict.fromkeys("Key" if d.is_key else "Website" if d.is_web else "Phone" for d in devices))
+        fresh = any(now - max(d.created, d.last_used or 0) < QUIET_S for d in devices)
+        cap = p.cap(aid)
+        out.append({"id": aid, "name": p.app_name(aid), "via": " · ".join(kinds) or "Program on this PC",
+                    "points": today.get(aid, 0.0), "cap": cap, "devices": devices,
+                    "quiet": aid not in recent and not fresh})
+    out.sort(key=lambda a: (-a["points"], a["name"].lower()))
+    return out
+
+
+def cap_words(points: float, cap: float | None) -> str:
+    if cap is None:
+        return f"{points:.1f} points today · no cap"
+    if points >= cap:
+        return f"{points:.1f} of {cap:g} points · limit reached, new questions refused until midnight"
+    return f"{points:.1f} of {cap:g} points today"
+
+
+class ConnectionRow(SimpleCardWidget):
+    """One phone, website or API key of an app: what it is, its switch and a ⋯ menu with Forget; a key also has its
+    model, priority and other-devices choices on a second line."""
+
+    def __init__(self, page: "AppDetail", d):
+        super().__init__()
+        self.page = page
+        svc = page.svc
+        v = QVBoxLayout(self)
+        v.setContentsMargins(16, 10, 10, 10)
+        v.setSpacing(8)
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        ic = IconWidget(FluentIcon.CERTIFICATE if d.is_key else FluentIcon.GLOBE if d.is_web else FluentIcon.PHONE)
+        ic.setFixedSize(20, 20)
+        top.addWidget(ic)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        used = f"last used {when(d.last_used)}" if d.last_used else "not used yet"
+        if d.is_key:
+            title, words = "API key", f"Made {when(d.created)} · {used}"
+        elif d.is_web:
+            if not d.last_used:
+                used = "not used yet (the code expires 30 minutes after pairing)"
+            title, words = d.origin, f"Paired {when(d.created)} · {used} · only in a browser on this PC"
+        else:
+            if not d.last_used:
+                used = "not used yet (the code expires 30 minutes after pairing)"
+            title, words = d.device, f"Paired {when(d.created)} · {used}"
+        col.addWidget(StrongBodyLabel(title))
+        cap = CaptionLabel(words)
+        cap.setWordWrap(True)
+        col.addWidget(cap)
+        top.addLayout(col, 1)
+        if d.is_web:
+            top.addWidget(copy_button(d.origin), 0, Qt.AlignmentFlag.AlignVCenter)
+        if d.is_key:
+            top.addWidget(copy_button(lambda: local_address(svc), "Copy address"), 0, Qt.AlignmentFlag.AlignVCenter)
+        sw = switch(checked=d.enabled)
+        sw.checkedChanged.connect(lambda on, i=d.id: svc.set_device_enabled(i, on))
+        top.addWidget(sw, 0, Qt.AlignmentFlag.AlignVCenter)
+        more = TransparentToolButton(FluentIcon.MORE)
+        more.setToolTip("More")
+        more.clicked.connect(lambda: self._menu(more, d))
+        top.addWidget(more, 0, Qt.AlignmentFlag.AlignVCenter)
+        v.addLayout(top)
+
+        if d.is_key:
+            opts = QHBoxLayout()
+            opts.setSpacing(8)
+            opts.addSpacing(32)
+            pick = PushButton(models_text(d.models))
+            pick.clicked.connect(lambda: self._pick_models(d))
+            model = ComboBox()
+            fill_models(model, d.models, d.default_model or "claude-sonnet-5-5")
+            model.currentTextChanged.connect(lambda t, i=d.id: svc.set_key_options(i, default_model=t))
+            model.setToolTip("The default model: used when the app asks for a model ClaudeIn doesn't know")
+            pr = ComboBox()
+            pr.addItems([w for _, w in KEY_PRIORITY_WORDS])
+            pr.setCurrentIndex(0 if d.priority != "background" else 1)
+            pr.currentIndexChanged.connect(
+                lambda n, i=d.id: svc.set_key_options(i, priority=KEY_PRIORITY_WORDS[max(0, n)][0]))
+            far = switch("Other devices", "This PC only", d.remote)
+            far.checkedChanged.connect(lambda on, i=d.id: svc.set_key_options(i, remote=on))
+            for w in (pick, model, pr, far):
+                opts.addWidget(w)
+            opts.addStretch(1)
+            v.addLayout(opts)
+
+    def _menu(self, button, d) -> None:
+        menu = RoundMenu(parent=self)
+        menu.addAction(Action(FluentIcon.DELETE, "Forget…", triggered=lambda: self.page.forget(d)))
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+
+    def _pick_models(self, d) -> None:
+        box = ModelsDialog(d.models, self.window())
+        if box.exec():
+            self.page.svc.set_key_options(d.id, models=box.chosen())
+            self.page.refresh()
+
+
+class AppDetail(QWidget):
+    """The right side of the Apps page: everything about one app."""
+
+    def __init__(self, svc: "Service"):
+        super().__init__()
         self.svc = svc
-        pair = PrimaryPushButton(FluentIcon.ADD, "Pair a device")
-        pair.clicked.connect(open_pairing)
-        self.v.addWidget(pair, 0, Qt.AlignmentFlag.AlignLeft)
-        self.list = QVBoxLayout()
-        self.list.setSpacing(10)
-        self.v.addLayout(self.list)
+        self.aid: str | None = None
         self._shape = None
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(10)
+        self.name = SubtitleLabel("")
+        self.via = CaptionLabel("")
+        v.addWidget(self.name)
+        v.addWidget(self.via)
+
+        v.addWidget(StrongBodyLabel("Connections"))
+        self.links = QVBoxLayout()
+        self.links.setSpacing(8)
+        v.addLayout(self.links)
+
+        # today, and the limits
+        self.points = SubtitleLabel("")
+        self.cap_state = CaptionLabel("")
+        self.week = StackedBars()
+        self.week.setMinimumHeight(150)
+        v.addWidget(card(StrongBodyLabel("Today"), self.points, self.cap_state,
+                         CaptionLabel("Plan points, the last 7 days"), self.week)[0])
+
+        self.cap = LineEdit()
+        self.cap.setPlaceholderText("No cap")
+        self.cap.setFixedWidth(110)
+        self.cap.editingFinished.connect(self._save_cap)
+        cap_row = row(FluentIcon.SPEED_OFF, "Daily cap",
+                      "Plan points a day. At the limit, new questions are refused until midnight; questions already "
+                      "going still finish. Empty means no cap.", self.cap)
+        self.models = LineEdit()
+        self.models.setPlaceholderText("Any model")
+        self.models.setFixedWidth(260)
+        self.models.editingFinished.connect(self._save_models)
+        models_row = row(FluentIcon.SETTING, "Allowed models",
+                         "Model ids separated by commas, such as claude-opus-5-5. Empty means any model.", self.models)
+        self.email = switch("Shown", "Hidden")
+        self.email.checkedChanged.connect(self._set_email)
+        self.email_row = row(FluentIcon.MAIL, "May see the account email",
+                             "Whether its phones and websites may see which Claude account ClaudeIn is signed in "
+                             "with. It is never written to logs.", self.email)
+        v.addWidget(StrongBodyLabel("Limits"))
+        for w in (cap_row, models_row, self.email_row):
+            v.addWidget(w)
+
+        v.addWidget(StrongBodyLabel("Usage in detail"))
+        self.usage = UsagePage(svc, app=None)
+        v.addWidget(self.usage)
+
+    def show_app(self, aid: str) -> None:
+        if aid != self.aid:
+            self.aid = aid
+            self._shape = None
+            self.usage.lock_app(aid)
+        self.refresh()
 
     def refresh(self) -> None:
-        p = self.svc.pairings
-        # rebuild only when something shown changed (typing in a models box must not be interrupted)
-        shape = (tuple((d.id, d.enabled, d.last_used, d.first_used, d.show_email) for d in p.devices.values()),
-                 tuple((a, tuple(x.models)) for a, x in p.apps.items()))
-        if shape == self._shape:
+        if self.aid is None:
             return
-        self._shape = shape
-        clear(self.list)
-        by_app: dict[str, list] = {}
-        keys: dict[str, int] = {}
-        for d in p.devices.values():
-            if d.is_key:  # API keys have their own page
-                keys[d.app_id] = keys.get(d.app_id, 0) + 1
-                by_app.setdefault(d.app_id, [])
-                continue
-            by_app.setdefault(d.app_id, []).append(d)
-        app_ids = list(dict.fromkeys(list(by_app) + [a for a in p.apps if a != "claudein"]))
-        if not app_ids:
-            self.list.addWidget(BodyLabel("No apps connected yet. Press “Pair a device” to connect an app on a phone "
-                                          "or a website."))
-        for aid in app_ids:
-            devices = by_app.get(aid, [])
-            card = SimpleCardWidget()
-            cv = QVBoxLayout(card)
-            cv.setContentsMargins(16, 14, 16, 16)
-            cv.setSpacing(8)
-            cv.addWidget(SubtitleLabel(p.app_name(aid)))
-            n = len(devices)
-            sites = sum(1 for d in devices if d.is_web)
-            parts = [f"{n - sites} device{'' if n - sites == 1 else 's'}"] if n - sites else []
-            parts += [f"{sites} website{'' if sites == 1 else 's'}"] if sites else []
-            k = keys.get(aid, 0)
-            parts += [f"{k} API key{'' if k == 1 else 's'} (on the API keys page)"] if k else []
-            cv.addWidget(CaptionLabel(" · ".join(parts) if parts else "Program on this PC"))
-            self.list.addWidget(card)
-            models = LineEdit()
-            models.setPlaceholderText("Any model")
-            models.setText(", ".join(p.apps[aid].models) if aid in p.apps else "")
-            models.setFixedWidth(300)
-            models.editingFinished.connect(lambda a=aid, w=models: self._save_models(a, w.text()))
-            cv.addWidget(row(FluentIcon.SETTING, "Allowed models",
-                             "Model ids separated by commas, such as claude-opus-5-5. Empty means any model.",
-                             models))
-            if not devices and not keys.get(aid):
-                cv.addWidget(row(FluentIcon.HOME, f"{p.app_name(aid)} (this PC)",
-                                        "A program on this PC. It uses the local token instead of a pairing.", None))
+        svc, p, aid = self.svc, self.svc.pairings, self.aid
+        devices = sorted((d for d in p.devices.values() if d.app_id == aid),
+                         key=lambda d: (d.is_key, d.is_web, d.created))
+        kinds = list(dict.fromkeys("Key" if d.is_key else "Website" if d.is_web else "Phone" for d in devices))
+        self.name.setText(p.app_name(aid))
+        self.via.setText(" · ".join(kinds) or "Program on this PC")
+        points = svc.usage.points_today(aid)
+        cap = p.cap(aid)
+        self.points.setText(f"{points:.1f} plan points")
+        self.cap_state.setText("No daily cap" if cap is None else
+                               f"Daily cap {cap:g} · limit reached, new questions refused until midnight"
+                               if points >= cap else f"Daily cap {cap:g} · {cap - points:.1f} left")
+
+        shape = (aid, tuple((d.id, d.enabled, d.last_used, d.default_model, d.priority, d.remote, tuple(d.models),
+                             d.show_email) for d in devices), cap, tuple(p.apps[aid].models) if aid in p.apps else ())
+        if shape != self._shape:  # rebuilt only when something shown changed, so typing isn't interrupted
+            self._shape = shape
+            clear(self.links)
             for d in devices:
-                sw = SwitchButton()
-                sw.setOnText("On")
-                sw.setOffText("Off")
-                sw.setChecked(d.enabled)
-                sw.checkedChanged.connect(lambda on, i=d.id: self.svc.set_device_enabled(i, on))
-                forget = PushButton(FluentIcon.DELETE, "Forget…")
-                forget.clicked.connect(lambda _=False, dev=d: self._forget(dev))
-                box = QWidget()
-                hb = QHBoxLayout(box)
-                hb.setContentsMargins(0, 0, 0, 0)
-                hb.addWidget(sw)
-                hb.addWidget(forget)
-                used = f"last used {when(d.last_used)}" if d.last_used else "not used yet (the code expires 30 minutes after pairing)"
-                if d.is_web:
-                    cv.addWidget(row(FluentIcon.GLOBE, f"Website {d.origin}",
-                                     f"Paired {when(d.created)} · {used} · only pages of this website, in a browser on "
-                                     "this PC", box))
-                else:
-                    cv.addWidget(row(FluentIcon.PHONE, d.device, f"Paired {when(d.created)} · {used}", box))
-                email = SwitchButton()
-                email.setOnText("Shown")
-                email.setOffText("Hidden")
-                email.setChecked(d.show_email)
-                email.checkedChanged.connect(lambda on, i=d.id: self.svc.pairings.set_show_email(i, on))
-                cv.addWidget(row(FluentIcon.MAIL, "Account email in its status",
-                                 "Whether this pairing may see which Claude account ClaudeIn is signed in with. "
-                                 "It is never written to logs.", email))
+                self.links.addWidget(ConnectionRow(self, d))
+            if not devices:
+                self.links.addWidget(row(FluentIcon.HOME, "Program on this PC",
+                                         "It uses the local token, so it needs no pairing.", None))
+            self.cap.setText(f"{cap:g}" if cap is not None else "")
+            self.models.setText(", ".join(p.apps[aid].models) if aid in p.apps else "")
+            paired = [d for d in devices if not d.is_key]
+            self.email_row.setVisible(bool(paired))
+            set_checked(self.email, bool(paired) and all(d.show_email for d in paired))
 
-    def _save_models(self, aid: str, text: str) -> None:
-        self.svc.pairings.set_models(aid, text.replace(";", ",").split(","))
+            since = period_start("7")
+            _, keys, labels = buckets("7", since)
+            sums = svc.usage.series(since, {"app": aid}, "day")
+            self.week.set_data(labels, [(p.app_name(aid), series_colour(0),
+                                         [sums.get((k, aid), {}).get("plan_points", 0) for k in keys])],
+                               lambda x: f"{x:.1f}")
+        if self.usage.isVisible():
+            self.usage.refresh()
 
-    def _forget(self, dev) -> None:
-        box = MessageBox(f"Forget {dev.label}?",
-                         "Its code stops working for good, and any question it is asking stops now. "
-                         "To use it again, pair it again.", self.window())
+    def _save_cap(self) -> None:
+        text = self.cap.text().strip().replace(",", ".")
+        if not text:
+            self.svc.pairings.set_cap(self.aid, None)
+            return
+        try:
+            value = float(text)
+            if value < 0:
+                raise ValueError
+        except ValueError:
+            InfoBar.warning("Not a number", "Type the number of points a day, such as 60, or leave it empty for no "
+                            "cap.", duration=4000, position=InfoBarPosition.TOP, parent=self.window())
+            return
+        self.svc.pairings.set_cap(self.aid, value)
+
+    def _save_models(self) -> None:
+        self.svc.pairings.set_models(self.aid, self.models.text().replace(";", ",").split(","))
+
+    def _set_email(self, on: bool) -> None:
+        for d in list(self.svc.pairings.devices.values()):
+            if d.app_id == self.aid and not d.is_key:
+                self.svc.pairings.set_show_email(d.id, on)
+
+    def forget(self, dev) -> None:
+        if dev.is_key:
+            box = MessageBox(f"Forget the API key for {dev.app_name}?",
+                             "The key stops working for good, and any question it is asking stops now. To use the "
+                             "app again, make a new key and paste it into the app.", self.window())
+        else:
+            box = MessageBox(f"Forget {dev.label}?",
+                             "Its code stops working for good, and any question it is asking stops now. "
+                             "To use it again, pair it again.", self.window())
         box.yesButton.setText("Forget")
         box.cancelButton.setText("Cancel")
         if box.exec():
             self.svc.forget(dev.id)
+            self.refresh()
+
+
+class ConnectPanel(SimpleCardWidget):
+    """"Connect an app": a phone app or a website (a pairing code), or an API key."""
+
+    def __init__(self, svc: "Service"):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 16, 20, 20)
+        v.setSpacing(12)
+        v.addWidget(SubtitleLabel("Connect an app"))
+        self.kind = SegmentedWidget()
+        self.kind.addItem("phone", "Phone app", lambda *_: self.set_kind("phone"))
+        self.kind.addItem("web", "Website", lambda *_: self.set_kind("web"))
+        self.kind.addItem("key", "API key", lambda *_: self.set_kind("key"))
+        v.addWidget(self.kind, 0, Qt.AlignmentFlag.AlignLeft)
+        self.pair = PairForm(svc)
+        self.key = KeyForm(svc)
+        v.addWidget(self.pair)
+        v.addWidget(self.key)
+        self.set_kind("phone")
+
+    def set_kind(self, kind: str) -> None:
+        self.kind.setCurrentItem(kind)
+        self.key.setVisible(kind == "key")
+        self.pair.setVisible(kind != "key")
+        if kind != "key":
+            self.pair.set_kind(kind == "web")
+
+    def refresh(self) -> None:
+        self.pair.refresh()
+
+
+class AppsPage(Page):
+    """Every app in one list; the one picked shows its connections, today's use, its limits and its usage. Adding
+    a phone, a website or a key is the Connect button."""
+
+    def __init__(self, svc: "Service"):
+        super().__init__("apps", "Apps")
+        self.svc = svc
+        self.selected: str | None = None
+        self.show_quiet = False
+        self._shape = None
+        self.connect_b = PrimaryPushButton(FluentIcon.ADD, "Connect an app")
+        self.connect_b.clicked.connect(lambda: self.show_connect())
+        self.head.addWidget(self.connect_b)
+
+        body = QHBoxLayout()
+        body.setSpacing(20)
+        left = QWidget()
+        left.setFixedWidth(280)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(8)
+        self.search = SearchLineEdit()
+        self.search.setPlaceholderText("Find an app")
+        self.search.textChanged.connect(lambda _: self.refresh())
+        lv.addWidget(self.search)
+        self.list = ListWidget()
+        self.list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.currentItemChanged.connect(self._picked)
+        lv.addWidget(self.list)
+        self.quiet_b = TransparentPushButton(FluentIcon.CHEVRON_RIGHT_MED, "")
+        self.quiet_b.clicked.connect(self._toggle_quiet)
+        lv.addWidget(self.quiet_b, 0, Qt.AlignmentFlag.AlignLeft)
+        lv.addStretch(1)
+        body.addWidget(left, 0, Qt.AlignmentFlag.AlignTop)
+
+        right = QVBoxLayout()
+        self.detail = AppDetail(svc)
+        self.connect = ConnectPanel(svc)
+        self.connect.hide()
+        self.empty = BodyLabel("No apps yet. Press “Connect an app” to connect an app on a phone, a website, or an "
+                               "app that uses an API key.")
+        self.empty.setWordWrap(True)
+        right.addWidget(self.empty)
+        right.addWidget(self.connect)
+        right.addWidget(self.detail)
+        right.addStretch(1)
+        body.addLayout(right, 1)
+        self.v.addLayout(body)
+
+    def show_connect(self, kind: str | None = None) -> None:
+        self.list.blockSignals(True)
+        self.list.clearSelection()
+        self.list.setCurrentItem(None)
+        self.list.blockSignals(False)
+        self.detail.hide()
+        self.empty.hide()
+        self.connect.show()
+        self.connect.pair.start()
+        if kind:
+            self.connect.set_kind(kind)
+
+    def _toggle_quiet(self) -> None:
+        self.show_quiet = not self.show_quiet
+        self.refresh()
+
+    def _picked(self, item, _old=None) -> None:
+        if item is None:
+            return
+        self.selected = item.data(Qt.ItemDataRole.UserRole)
+        self.connect.hide()
+        self.empty.hide()
+        self.detail.show()
+        self.detail.show_app(self.selected)
+
+    def refresh(self) -> None:
+        apps = app_infos(self.svc)
+        text = self.search.text().strip().lower()
+        quiet = [a for a in apps if a["quiet"]]
+        shown = [a for a in apps if (self.show_quiet or text or not a["quiet"])
+                 and (not text or text in a["name"].lower())]
+        n = len(quiet)
+        self.quiet_b.setVisible(bool(n) and not text)
+        self.quiet_b.setText(f"Quiet for 30+ days ({n})")
+        self.quiet_b.setIcon(FluentIcon.CHEVRON_DOWN_MED if self.show_quiet else FluentIcon.CHEVRON_RIGHT_MED)
+
+        shape = tuple((a["id"], a["name"], a["via"], round(a["points"], 1), a["cap"]) for a in shown)
+        if shape != self._shape:
+            self._shape = shape
+            self.list.blockSignals(True)
+            self.list.clear()
+            for a in shown:
+                cap = "no cap" if a["cap"] is None else f"cap {a['cap']:g}"
+                item = QListWidgetItem(f"{a['name']}\n{a['via']} · {a['points']:.1f} points today · {cap}")
+                item.setData(Qt.ItemDataRole.UserRole, a["id"])
+                item.setSizeHint(QSize(0, 54))
+                self.list.addItem(item)
+                if a["id"] == self.selected and not self.connect.isVisible():
+                    self.list.setCurrentItem(item)
+            self.list.setFixedHeight(max(1, len(shown)) * 56 + 6)
+            self.list.blockSignals(False)
+
+        if not self.connect.isVisible():
+            ids = [a["id"] for a in apps]
+            if self.selected not in ids:
+                self.selected = shown[0]["id"] if shown else None
+                if self.selected:
+                    for i in range(self.list.count()):
+                        if self.list.item(i).data(Qt.ItemDataRole.UserRole) == self.selected:
+                            self.list.blockSignals(True)
+                            self.list.setCurrentRow(i)
+                            self.list.blockSignals(False)
+            self.empty.setVisible(not apps)
+            self.detail.setVisible(self.selected is not None)
+            if self.selected:
+                self.detail.show_app(self.selected)
+        else:
+            self.connect.refresh()
 
 
 PERIODS = [("today", "Today"), ("7", "7 days"), ("30", "30 days"), ("all", "All time")]
@@ -688,13 +1249,18 @@ def fit_rows(t: TableWidget) -> None:
     t.setFixedHeight(t.horizontalHeader().height() + rows * t.verticalHeader().defaultSectionSize() + 6)
 
 
-class UsagePage(Page):
+class UsagePage(QWidget):
     """A dashboard of the usage records: filters at the top, and everything under them follows the filters, apart
-    from plan use, which is the whole Claude plan's."""
+    from plan use, which is the whole Claude plan's. On the Apps page it follows one app (lock_app): the app filter,
+    plan use and the share per app are then hidden."""
 
-    def __init__(self, svc: "Service"):
-        super().__init__("usage", "Usage")
+    def __init__(self, svc: "Service", app: str | None = None):
+        super().__init__()
+        self.v = QVBoxLayout(self)
+        self.v.setContentsMargins(0, 0, 0, 0)
+        self.v.setSpacing(10)
         self.svc = svc
+        self.locked = app
         self.period = "7"
         self.filters: dict[str, str] = {c: "" for c in FILTER_COLUMNS}
         self.limit = 20
@@ -716,9 +1282,11 @@ class UsagePage(Page):
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(2)
         self.pick: dict[str, ComboBox] = {}
+        self.pick_label: dict[str, CaptionLabel] = {}
         for j, (col, words) in enumerate([("app", "App"), ("device", "Device"), ("model", "Model"),
                                           ("ending", "Ended")]):
-            grid.addWidget(CaptionLabel(words), 0, j)
+            self.pick_label[col] = CaptionLabel(words)
+            grid.addWidget(self.pick_label[col], 0, j)
             box = ComboBox()
             box.addItem("All")
             box.currentIndexChanged.connect(lambda i, c=col: self._picked(c, i))
@@ -751,8 +1319,9 @@ class UsagePage(Page):
             col.addWidget(label)
             col.addWidget(bar)
             meters.addLayout(col, 1)
-        self.v.addWidget(card(self._head("Plan use", "the whole Claude plan, as Claude Code last reported it; "
-                                                     "the filters don't change it"), meters)[0])
+        self.plan_card = card(self._head("Plan use", "the whole Claude plan, as Claude Code last reported it; "
+                                                     "the filters don't change it"), meters)[0]
+        self.v.addWidget(self.plan_card)
 
         # over time
         self.measure = ComboBox()
@@ -771,7 +1340,8 @@ class UsagePage(Page):
         self.fail_note.setWordWrap(True)
         two = QHBoxLayout()
         two.setSpacing(10)
-        two.addWidget(card(StrongBodyLabel("Share per app"), self.share, self.share_note)[0], 1)
+        self.share_card = card(StrongBodyLabel("Share per app"), self.share, self.share_note)[0]
+        two.addWidget(self.share_card, 1)
         two.addWidget(card(StrongBodyLabel("How runs ended"), self.ends, self.fail_note)[0], 1)
         self.v.addLayout(two)
 
@@ -801,6 +1371,19 @@ class UsagePage(Page):
         note = CaptionLabel(POINTS_NOTE + " Questions and answers are never stored, so they never show here.")
         note.setWordWrap(True)
         self.v.addWidget(note)
+        self.lock_app(app)
+
+    def lock_app(self, aid: str | None) -> None:
+        """Follow one app only (None: every app, with the app filter)."""
+        self.locked = aid
+        for w in (self.pick["app"], self.pick_label["app"], self.plan_card, self.share_card):
+            w.setVisible(aid is None)
+        if aid is not None and self.group.currentIndex() == 0:
+            self.group.blockSignals(True)
+            self.group.setCurrentIndex(1)  # one app: by device says more than by app
+            self.group.blockSignals(False)
+        self.limit = 20
+        self._redraw()
 
     @staticmethod
     def _head(title: str, note: str | None, extra: QWidget | None = None, right: QWidget | None = None):
@@ -868,7 +1451,7 @@ class UsagePage(Page):
     def refresh(self) -> None:
         u = self.svc.usage
         plan = self.svc.plan_use() or {}
-        sig = (u.version(), plan.get("five_hour"), plan.get("seven_day"), isDarkTheme(), self.period,
+        sig = (u.version(), plan.get("five_hour"), plan.get("seven_day"), isDarkTheme(), self.period, self.locked,
                tuple(self.filters.values()), self.measure.currentIndex(), self.group.currentIndex(), self.limit,
                time.strftime("%Y-%m-%d %H"))
         if sig == self._sig:
@@ -877,7 +1460,9 @@ class UsagePage(Page):
         p = self.svc.pairings
         self._fill_choices(u.choices())
         apps_all = self._choices["app"]  # an app's colour follows its place here, so filters don't repaint it
-        since, f = period_start(self.period), self.filters
+        since, f = period_start(self.period), dict(self.filters)
+        if self.locked is not None:
+            f["app"] = self.locked
 
         s = u.summary(since, f)
         n = s["questions"]
@@ -969,31 +1554,85 @@ POINTS_NOTE = ("Plan points are estimates: 100 points is one full 5-hour window 
 
 
 KEY_PRIORITY_WORDS = [("interactive", "Normal"), ("background", "Background (waits behind people)")]
+ALL_MODEL_IDS = [m for m, _ in KNOWN_MODELS]
 
 
-class ApiKeysPage(Page):
-    """Phase 10a: API keys for apps without ClaudeIn support. A key is shown once; the list shows the rest."""
+def models_text(models: list[str]) -> str:
+    """The key's models button: "Models: All", or how many of the known ones it may use."""
+    return "Models: All" if not models else f"Models: {len(models)} of {len(ALL_MODEL_IDS)}"
+
+
+class ModelsDialog(MessageBoxBase):
+    """Which models one API key may use: all of them, or the ones ticked."""
+
+    def __init__(self, chosen: list[str], parent):
+        super().__init__(parent)
+        self.viewLayout.addWidget(SubtitleLabel("Models for this key"))
+        note = CaptionLabel("The app only sees these models. If it asks for another one, the key's default model "
+                            "answers instead.")
+        note.setWordWrap(True)
+        self.viewLayout.addWidget(note)
+        self.all = SwitchButton()
+        self.all.setOnText("All models")
+        self.all.setOffText("Only the ones ticked")
+        self.all.setChecked(not chosen)
+        self.viewLayout.addWidget(self.all)
+        self.checks: dict[str, CheckBox] = {}
+        for mid, name in KNOWN_MODELS:
+            c = CheckBox(f"{name}  ({mid})")
+            c.setChecked(mid in chosen)
+            c.setEnabled(bool(chosen))
+            self.checks[mid] = c
+            self.viewLayout.addWidget(c)
+        self.all.checkedChanged.connect(lambda on: [c.setEnabled(not on) for c in self.checks.values()])
+        self.yesButton.setText("Save")
+        self.cancelButton.setText("Cancel")
+        self.widget.setMinimumWidth(420)
+
+    def chosen(self) -> list[str]:
+        """[] for all models, else the ticked ones in ClaudeIn's order."""
+        if self.all.isChecked():
+            return []
+        return [m for m in ALL_MODEL_IDS if self.checks[m].isChecked()]
+
+    def validate(self) -> bool:
+        if not self.all.isChecked() and not self.chosen():
+            InfoBar.warning("No model ticked", "Tick at least one model, or switch on All models.", duration=4000,
+                            position=InfoBarPosition.TOP, parent=self)
+            return False
+        return True
+
+
+def fill_models(box: ComboBox, models: list[str], current: str | None) -> None:
+    """A default-model box offering only the key's models (all when it has no list)."""
+    box.blockSignals(True)
+    box.clear()
+    items = models or ALL_MODEL_IDS
+    box.addItems(items)
+    if current and current not in items and not models:
+        box.addItem(current)
+    box.setCurrentText(current if current and (current in items or not models) else items[0])
+    box.blockSignals(False)
+
+
+class KeyForm(QWidget):
+    """Connect an app, API key (phase 10a): for apps that don't know ClaudeIn. A new key is shown once."""
 
     def __init__(self, svc: "Service"):
-        super().__init__("apikeys", "API keys")
+        super().__init__()
         self.svc = svc
-        intro = BodyLabel("For apps that don't know ClaudeIn but can use an Anthropic or OpenAI API key with their own "
-                          "address (often called “Base URL”). Make a key here, then paste the key and the address into "
-                          "the app. Its questions run on your Claude plan and show on the Usage and Caps pages like "
-                          "any other app. Keys work only on this PC.")
-        intro.setWordWrap(True)
-        self.v.addWidget(intro)
-        note = CaptionLabel("Your Claude plan is for your personal use. Use keys only in your own apps on this PC; "
-                            "don't give a key to anyone else. Anyone who has a key can use your plan until you switch "
-                            "it off.")
-        note.setWordWrap(True)
-        self.v.addWidget(note)
-
-        make = SimpleCardWidget()
-        mv = QVBoxLayout(make)
-        mv.setContentsMargins(16, 14, 16, 16)
+        mv = QVBoxLayout(self)
+        mv.setContentsMargins(0, 0, 0, 0)
         mv.setSpacing(8)
-        mv.addWidget(SubtitleLabel("New key"))
+        intro = BodyLabel("For an app that can use an Anthropic or OpenAI API key with its own address (often called "
+                          "“Base URL”). Its questions run on your Claude plan.")
+        intro.setWordWrap(True)
+        mv.addWidget(intro)
+        note = CaptionLabel("Your Claude plan is for your personal use. Use keys only in your own apps on your own "
+                            "devices; don't give a key to anyone else. Anyone who has a key can use your plan until "
+                            "you switch it off.")
+        note.setWordWrap(True)
+        mv.addWidget(note)
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(6)
@@ -1003,65 +1642,59 @@ class ApiKeysPage(Page):
         grid.addWidget(self.app, 0, 1)
         grid.addWidget(StrongBodyLabel("Default model"), 1, 0)
         self.model = ComboBox()
-        self.model.addItems([m for m, _ in KNOWN_MODELS])
+        self.model.addItems(ALL_MODEL_IDS)
         self.model.setCurrentText("claude-sonnet-5-5")
-        grid.addWidget(self.model, 1, 1)
+        self.new_models: list[str] = []  # [] = all models
+        self.new_models_b = PushButton(models_text([]))
+        self.new_models_b.clicked.connect(self._pick_new_models)
+        modelrow = QHBoxLayout()
+        modelrow.addWidget(self.model, 1)
+        modelrow.addWidget(self.new_models_b)
+        grid.addLayout(modelrow, 1, 1)
         grid.addWidget(StrongBodyLabel("Priority"), 2, 0)
         self.priority = ComboBox()
         self.priority.addItems([w for _, w in KEY_PRIORITY_WORDS])
         grid.addWidget(self.priority, 2, 1)
+        grid.addWidget(StrongBodyLabel("Other devices"), 3, 0)
+        self.new_remote = switch("Allowed", "This PC only")
+        grid.addWidget(self.new_remote, 3, 1)
         mv.addLayout(grid)
         help_ = CaptionLabel("The default model is used when the app asks for a model ClaudeIn doesn't know (for "
                              "example a GPT model).")
         help_.setWordWrap(True)
         mv.addWidget(help_)
-        go = PrimaryPushButton(FluentIcon.ADD, "Make a key")
-        go.clicked.connect(self._make)
-        mv.addWidget(go, 0, Qt.AlignmentFlag.AlignLeft)
-        self.v.addWidget(make)
+        make_b = PrimaryPushButton(FluentIcon.ADD, "Make the key")  # not "go": that name is the async helper
+        make_b.clicked.connect(self._make)
+        mv.addWidget(make_b, 0, Qt.AlignmentFlag.AlignLeft)
 
         self.made = SimpleCardWidget()
         rv = QVBoxLayout(self.made)
         rv.setContentsMargins(16, 14, 16, 16)
-        rv.setSpacing(6)
+        rv.setSpacing(8)
         self.made_title = SubtitleLabel("")
         rv.addWidget(self.made_title)
-        rv.addWidget(BodyLabel("Copy it now: it is shown only once. If you lose it, forget it and make a new one."))
-        keyrow = QHBoxLayout()
-        self.key = LineEdit()
-        self.key.setReadOnly(True)
-        f = QFont("Cascadia Mono, Consolas")
-        self.key.setFont(f)
-        keyrow.addWidget(self.key, 1)
-        copy = PushButton(FluentIcon.COPY, "Copy key")
-        copy.clicked.connect(lambda: self._copy(self.key.text(), "The key is copied."))
-        keyrow.addWidget(copy)
-        rv.addLayout(keyrow)
-        self.where = BodyLabel("")
-        self.where.setWordWrap(True)
-        self.where.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        rv.addWidget(self.where)
+        rv.addWidget(BodyLabel("Copy the key now: it is shown only once. If you lose it, forget it and make a new one."))
+        self.key = CopyField("Key")
+        rv.addWidget(self.key)
+        rv.addWidget(CaptionLabel("In the app's settings, paste the key as its API key, and one of these as its "
+                                  "address (Base URL):"))
+        self.here = CopyField("Anthropic-style, this PC")
+        self.here_v1 = CopyField("OpenAI-style, this PC")
+        self.far = CopyField("Anthropic-style, other devices")
+        self.far_v1 = CopyField("OpenAI-style, other devices")
+        self.far_note = CaptionLabel("On your other devices: switch on “Keys work on my other devices” in Settings; "
+                                     "the address appears there.")
+        self.far_note.setWordWrap(True)
+        for w in (self.here, self.here_v1, self.far, self.far_v1, self.far_note):
+            rv.addWidget(w)
         self.made.hide()
-        self.v.addWidget(self.made)
-
-        self.v.addWidget(SubtitleLabel("Keys"))
-        self.list = QVBoxLayout()
-        self.list.setSpacing(10)
-        self.v.addLayout(self.list)
-        self._shape = None
+        mv.addWidget(self.made)
 
     def hideEvent(self, e):
-        """A new key is shown only until the page is left or the window closes."""
-        self.key.setText("")
+        """A new key is shown only until it is left or the window closes."""
+        self.key.set_value("")
         self.made.hide()
         super().hideEvent(e)
-
-    def _address(self) -> str:
-        return f"http://127.0.0.1:{self.svc.local_port or self.svc.settings.local_port}"
-
-    def _copy(self, text: str, said: str) -> None:
-        QGuiApplication.clipboard().setText(text)
-        InfoBar.success("Copied", said, duration=2500, position=InfoBarPosition.TOP, parent=self.window())
 
     def _make(self) -> None:
         name = self.app.text().strip()
@@ -1071,159 +1704,188 @@ class ApiKeysPage(Page):
             return
         priority = KEY_PRIORITY_WORDS[max(0, self.priority.currentIndex())][0]
         try:
-            dev, key = self.svc.pair_key(name, self.model.currentText(), priority)
+            dev, key = self.svc.pair_key(name, self.model.currentText(), priority, self.new_remote.isChecked(),
+                                         self.new_models)
         except ValueError as e:
             InfoBar.warning("Can't make the key", str(e), duration=5000, position=InfoBarPosition.TOP,
                             parent=self.window())
             return
-        address = self._address()
+        address = local_address(self.svc)
         self.made_title.setText(f"Key for {dev.app_name}")
-        self.key.setText(key)
-        self.where.setText(f"In the app's settings, paste the key as its API key, and set its address (Base URL):\n"
-                           f"• apps that use the Anthropic API: {address}\n"
-                           f"• apps that use the OpenAI API: {address}/v1")
+        self.key.set_value(key)
+        self.here.set_value(address)
+        self.here_v1.set_value(address + "/v1")
+        far = self.svc.remote_address if dev.remote else None
+        for w, v in ((self.far, far), (self.far_v1, far and far + "/v1")):
+            w.setVisible(bool(v))
+            if v:
+                w.set_value(v)
+        self.far_note.setVisible(dev.remote and not far)
         self.made.show()
         self.app.setText("")
-        self.refresh()
+        self._set_new_models([])
 
-    def refresh(self) -> None:
-        p = self.svc.pairings
-        keys = [d for d in p.devices.values() if d.is_key]
-        shape = tuple((d.id, d.enabled, d.last_used, d.default_model, d.priority) for d in keys)
-        if shape == self._shape:
-            return
-        self._shape = shape
-        clear(self.list)
-        if not keys:
-            self.list.addWidget(BodyLabel("No keys yet."))
-        for d in sorted(keys, key=lambda d: (d.app_name.lower(), d.created)):
-            model = ComboBox()
-            model.addItems([m for m, _ in KNOWN_MODELS])
-            if d.default_model and d.default_model not in [m for m, _ in KNOWN_MODELS]:
-                model.addItem(d.default_model)
-            model.setCurrentText(d.default_model or "claude-sonnet-5-5")
-            model.currentTextChanged.connect(lambda t, i=d.id: self.svc.set_key_options(i, default_model=t))
-            pr = ComboBox()
-            pr.addItems([w for _, w in KEY_PRIORITY_WORDS])
-            pr.setCurrentIndex(0 if d.priority != "background" else 1)
-            pr.currentIndexChanged.connect(
-                lambda n, i=d.id: self.svc.set_key_options(i, priority=KEY_PRIORITY_WORDS[max(0, n)][0]))
-            sw = SwitchButton()
-            sw.setOnText("On")
-            sw.setOffText("Off")
-            sw.setChecked(d.enabled)
-            sw.checkedChanged.connect(lambda on, i=d.id: self.svc.set_device_enabled(i, on))
-            forget = PushButton(FluentIcon.DELETE, "Forget…")
-            forget.clicked.connect(lambda _=False, dev=d: self._forget(dev))
-            box = QWidget()
-            hb = QHBoxLayout(box)
-            hb.setContentsMargins(0, 0, 0, 0)
-            hb.addWidget(model)
-            hb.addWidget(pr)
-            hb.addWidget(sw)
-            hb.addWidget(forget)
-            used = f"last used {when(d.last_used)}" if d.last_used else "not used yet"
-            self.list.addWidget(row(FluentIcon.CERTIFICATE, d.app_name, f"Made {when(d.created)} · {used}", box))
+    def _set_new_models(self, models: list[str]) -> None:
+        self.new_models = models
+        self.new_models_b.setText(models_text(models))
+        fill_models(self.model, models, self.model.currentText())
 
-    def _forget(self, dev) -> None:
-        box = MessageBox(f"Forget the API key for {dev.app_name}?",
-                         "The key stops working for good, and any question it is asking stops now. To use the app "
-                         "again, make a new key and paste it into the app.", self.window())
-        box.yesButton.setText("Forget")
-        box.cancelButton.setText("Cancel")
+    def _pick_new_models(self) -> None:
+        box = ModelsDialog(self.new_models, self.window())
         if box.exec():
-            self.svc.forget(dev.id)
-            self.refresh()
+            self._set_new_models(box.chosen())
 
 
-class CapsPage(Page):
-    """Phase 2: an optional daily cap per app, in plan points. Off for every app unless switched on."""
+class OtherDevicesSection(Section):
+    """Settings, Other devices: API keys through Tailscale (phase 10d) and the phone-access check."""
 
     def __init__(self, svc: "Service"):
-        super().__init__("caps", "Caps")
+        super().__init__()
         self.svc = svc
-        intro = BodyLabel("Give an app a daily limit. When it reaches its limit, its new questions are refused until "
-                          "midnight; questions already going still finish.")
-        intro.setWordWrap(True)
-        self.v.addWidget(intro)
-        note = CaptionLabel(POINTS_NOTE)
-        note.setWordWrap(True)
-        self.v.addWidget(note)
-        self.list = QVBoxLayout()
-        self.list.setSpacing(10)
-        self.v.addLayout(self.list)
-        self._shape = None
-        self._today: dict[str, CaptionLabel] = {}
+        self.remote_sw = switch(checked=bool(svc.settings.remote_keys))
+        self.remote_sw.checkedChanged.connect(lambda on: go(self._set_remote(on)))
+        self.remote_card = row(FluentIcon.GLOBE, "Keys work on my other devices",
+                               "Phones, tablets and other computers with your Tailscale on them, at home and away. "
+                               "Only keys with “Other devices” switched on work there. Nothing is opened to the "
+                               "internet.", self.remote_sw)
+        self.v.addWidget(self.remote_card)
+        self.remote_state = CaptionLabel("")
+        self.remote_state.setWordWrap(True)
+        self.remote_card.layout().itemAt(1).layout().addWidget(self.remote_state)
+        self.far = CopyField("Anthropic-style apps")
+        self.far_v1 = CopyField("OpenAI-style apps")
+        self.v.addWidget(self.far)
+        self.v.addWidget(self.far_v1)
+        self.rule_b = PushButton(FluentIcon.SETTING, "Set up the firewall rule…")
+        self.rule_b.clicked.connect(lambda: go(self._set_up_rule()))
+        self.rule_b.hide()
+        self.v.addWidget(self.rule_b, 0, Qt.AlignmentFlag.AlignLeft)
+        self._rule_state: str | None = None
+        self._rule_checking = False
+
+        self.phone_check_b = PushButton(FluentIcon.SYNC, "Run the check")
+        self.phone_check_b.clicked.connect(lambda: go(self.check_phones()))
+        self.phone_setup_b = PrimaryPushButton(FluentIcon.CERTIFICATE, "Set up phone access")
+        self.phone_setup_b.clicked.connect(lambda: go(self._set_up_phones()))
+        self.phone_setup_b.hide()
+        self.phone_card = row(FluentIcon.PHONE, "Phone access",
+                              "Checks whether phones can reach this PC at home and away.",
+                              hbox(self.phone_setup_b, self.phone_check_b))
+        self.v.addWidget(self.phone_card)
 
     def refresh(self) -> None:
-        p, u = self.svc.pairings, self.svc.usage
-        apps = [a for a in p.apps if a != "claudein"]
-        shape = tuple((a, p.apps[a].cap_points) for a in apps)
-        if shape != self._shape:  # rebuild only when the apps or caps changed, so typing isn't interrupted
-            self._shape = shape
-            self._today = {}
-            clear(self.list)
-            if not apps:
-                self.list.addWidget(BodyLabel("No apps yet. Apps appear here once paired, or once a program asks."))
-            for aid in apps:
-                cap = p.apps[aid].cap_points
-                sw = SwitchButton()
-                sw.setOnText("On")
-                sw.setOffText("Off")
-                sw.setChecked(cap is not None)
-                points = LineEdit()
-                points.setFixedWidth(90)
-                points.setPlaceholderText("points")
-                points.setText(f"{cap:g}" if cap is not None else "60")
-                points.setEnabled(cap is not None)
-                sw.checkedChanged.connect(lambda on, a=aid, w=points: self._switch(a, on, w))
-                points.editingFinished.connect(lambda a=aid, w=points: self._save(a, w))
-                box = QWidget()
-                hb = QHBoxLayout(box)
-                hb.setContentsMargins(0, 0, 0, 0)
-                hb.addWidget(points)
-                hb.addWidget(CaptionLabel("points a day"))
-                hb.addSpacing(12)
-                hb.addWidget(sw)
-                card = row(FluentIcon.SPEED_OFF, p.app_name(aid), "", box)
-                today = CaptionLabel("")
-                card.layout().itemAt(1).layout().addWidget(today)
-                self._today[aid] = today
-                self.list.addWidget(card)
-        for aid, label in self._today.items():
-            used = u.points_today(aid)
-            cap = p.cap(aid)
-            if cap is None:
-                label.setText(f"Today: {used:.1f} points · no cap")
-            elif used >= cap:
-                label.setText(f"Today: {used:.1f} of {cap:g} points · limit reached, new questions refused until midnight")
-            else:
-                label.setText(f"Today: {used:.1f} of {cap:g} points")
+        self._show_remote()
 
-    def _switch(self, aid: str, on: bool, field: LineEdit) -> None:
-        field.setEnabled(on)
-        if on:
-            self._save(aid, field)
-        else:
-            self.svc.pairings.set_cap(aid, None)
+    # --- keys on other devices ---------------------------------------------------------------------------------------
 
-    def _save(self, aid: str, field: LineEdit) -> None:
-        if not field.isEnabled():
-            return
+    async def _set_remote(self, on: bool) -> None:
+        self.remote_sw.setEnabled(False)
+        self.remote_state.setText("Switching on… (asking Tailscale for the certificate)" if on else "Switching off…")
         try:
-            value = float(field.text().replace(",", "."))
-            if value < 0:
-                raise ValueError
-        except ValueError:
-            InfoBar.warning("Not a number", "Type the number of points a day, such as 60.", duration=4000,
-                            position=InfoBarPosition.TOP, parent=self.window())
+            await self.svc.set_remote_keys(on)
+        finally:
+            self.remote_sw.setEnabled(True)
+        self._rule_state = None
+        self.refresh()
+
+    async def _check_rule(self) -> None:
+        if self._rule_checking:
             return
-        self.svc.pairings.set_cap(aid, value)
+        self._rule_checking = True
+        try:
+            self._rule_state = (await self.svc.remote_rule()).state
+        finally:
+            self._rule_checking = False
+        self._show_remote()
+
+    async def _set_up_rule(self) -> None:
+        box = MessageBox("Set up the firewall rule?",
+                         "ClaudeIn adds one Windows Firewall rule: your Tailscale devices may reach port "
+                         f"{self.svc.remote_port or self.svc.settings.remote_key_port}, only through Tailscale, and "
+                         "only to ClaudeIn.\n\nWindows will ask for permission. Click Yes.", self.window())
+        box.yesButton.setText("Continue")
+        box.cancelButton.setText("Cancel")
+        if not box.exec():
+            return
+        self.rule_b.setEnabled(False)
+        try:
+            result = await self.svc.set_up_remote_rule()
+        finally:
+            self.rule_b.setEnabled(True)
+        if result != "done":
+            self._info(False, "Not set up", "Windows' question was answered No, so nothing changed."
+                       if result == "cancelled" else "Windows Firewall refused the change.")
+        self._rule_state = None
+        await self._check_rule()
+
+    def _show_remote(self) -> None:
+        svc = self.svc
+        on = bool(svc.settings.remote_keys)
+        set_checked(self.remote_sw, on)
+        far = svc.remote_address if on else None
+        for w, v in ((self.far, far), (self.far_v1, far and far + "/v1")):
+            w.setVisible(bool(v))
+            if v:
+                w.set_value(v)
+        if not on:
+            self.remote_state.setText("Off. Keys work only on this PC.")
+            self.rule_b.hide()
+            return
+        if far:
+            text = "On. The addresses for your other devices:"
+            if self._rule_state is None:
+                go(self._check_rule())
+            elif self._rule_state != "ok":
+                text += "\n✗ The firewall rule isn't set up yet, so other devices can't reach this PC."
+            self.remote_state.setText(text)
+            self.rule_b.setVisible(self._rule_state not in (None, "ok"))
+        else:
+            self.remote_state.setText("✗ " + (svc.remote_problem or "Not open yet."))
+            self.rule_b.hide()
+
+    # --- phones ------------------------------------------------------------------------------------------------------
+
+    async def check_phones(self) -> None:
+        """The "Phone access" check: three plain lines, and the set-up button if the firewall rule is missing."""
+        self.phone_check_b.setEnabled(False)
+        self.phone_check_b.setText("Checking…")
+        try:
+            pa = await self.svc.phone_access()
+        finally:
+            self.phone_check_b.setEnabled(True)
+            self.phone_check_b.setText("Run the check")
+        self.phone_card.caption.setText("\n".join(("✓ " if ok else "✗ ") + text for ok, text in pa.lines))
+        self.phone_setup_b.setVisible(pa.needs_rule)
+
+    async def _set_up_phones(self) -> None:
+        box = MessageBox("Set up phone access?",
+                         "ClaudeIn adds one Windows Firewall rule: phones may reach port "
+                         f"{self.svc.phone_port or self.svc.settings.phone_port}, only from Tailscale and your home "
+                         "network, and only to ClaudeIn. It also removes the older, wider ClaudeIn rules.\n\n"
+                         "Windows will ask for permission. Click Yes.", self.window())
+        box.yesButton.setText("Continue")
+        box.cancelButton.setText("Cancel")
+        if not box.exec():
+            return
+        self.phone_setup_b.setEnabled(False)
+        try:
+            result = await self.svc.set_up_phone_access()
+        finally:
+            self.phone_setup_b.setEnabled(True)
+        if result == "done":
+            self._info(True, "Phone access set up", "The firewall rule is in place.")
+        elif result == "cancelled":
+            self._info(False, "Not set up", "Windows' question was answered No, so nothing changed.")
+        else:
+            self._info(False, "Couldn't set up phone access", "Windows Firewall refused the change.")
+        await self.check_phones()
 
 
-class GeneralPage(Page):
+class GeneralPage(Section):
+    """Settings, ClaudeIn: how it runs on this PC, its files, and updates."""
+
     def __init__(self, svc: "Service", restart: Callable[[], None], quit_: Callable[[], None] | None = None):
-        super().__init__("general", "General")
+        super().__init__()
         self.svc = svc
         self.restart = restart
         self.quit_ = quit_  # used after an update's installer has started
@@ -1252,20 +1914,6 @@ class GeneralPage(Page):
         self.v.addWidget(row(FluentIcon.SYNC, "Restart ClaudeIn if it stops",
                              "Starts ClaudeIn again within 5 minutes if it ever stops without Quit. Off by default: "
                              "Windows Defender can take this kind of task for malware.", self.restart_sw))
-
-        self.phone_check_b = PushButton(FluentIcon.SYNC, "Check")
-        self.phone_check_b.clicked.connect(lambda: asyncio.ensure_future(self.check_phones()))
-        self.phone_setup_b = PrimaryPushButton(FluentIcon.CERTIFICATE, "Set up phone access")
-        self.phone_setup_b.clicked.connect(lambda: asyncio.ensure_future(self._set_up_phones()))
-        self.phone_setup_b.hide()
-        pbox = QWidget()
-        pb = QHBoxLayout(pbox)
-        pb.setContentsMargins(0, 0, 0, 0)
-        pb.addWidget(self.phone_setup_b)
-        pb.addWidget(self.phone_check_b)
-        self.phone_card = row(FluentIcon.PHONE, "Phone access",
-                              "Press Check to see whether phones can reach this PC at home and away.", pbox)
-        self.v.addWidget(self.phone_card)
 
         self.awake = SwitchButton()
         self.awake.setOnText("On")
@@ -1305,8 +1953,8 @@ class GeneralPage(Page):
         self.check_b.clicked.connect(lambda: asyncio.ensure_future(self._check()))
         self.v.addWidget(row(FluentIcon.ROBOT, "Check Claude Code",
                              "Asks Claude one tiny Haiku question to confirm it really answers. Uses a very small "
-                             "amount of the plan. (Signing in and the version check are on the Claude page and cost "
-                             "nothing.)", self.check_b))
+                             "amount of the plan. (Signing in and Check again, under Claude, cost nothing.)",
+                             self.check_b))
         self._build_updates()
 
     def refresh(self) -> None:
@@ -1404,45 +2052,6 @@ class GeneralPage(Page):
         else:
             self._info(False, "Update not installed", self.svc.updates.status.error or "Try again later.")
 
-    async def check_phones(self) -> None:
-        """The "Phone access" check: three plain lines, and the set-up button if the firewall rule is missing."""
-        self.phone_check_b.setEnabled(False)
-        self.phone_check_b.setText("Checking…")
-        try:
-            pa = await self.svc.phone_access()
-        finally:
-            self.phone_check_b.setEnabled(True)
-            self.phone_check_b.setText("Check")
-        self.phone_card.caption.setText("\n".join(("✓ " if ok else "✗ ") + text for ok, text in pa.lines))
-        self.phone_setup_b.setVisible(pa.needs_rule)
-
-    async def _set_up_phones(self) -> None:
-        box = MessageBox("Set up phone access?",
-                         "ClaudeIn adds one Windows Firewall rule: phones may reach port "
-                         f"{self.svc.phone_port or self.svc.settings.phone_port}, only from Tailscale and your home "
-                         "network, and only to ClaudeIn. It also removes the older, wider ClaudeIn rules.\n\n"
-                         "Windows will ask for permission. Click Yes.", self.window())
-        box.yesButton.setText("Continue")
-        box.cancelButton.setText("Cancel")
-        if not box.exec():
-            return
-        self.phone_setup_b.setEnabled(False)
-        try:
-            result = await self.svc.set_up_phone_access()
-        finally:
-            self.phone_setup_b.setEnabled(True)
-        if result == "done":
-            self._info(True, "Phone access set up", "The firewall rule is in place.")
-        elif result == "cancelled":
-            self._info(False, "Not set up", "Windows' question was answered No, so nothing changed.")
-        else:
-            self._info(False, "Couldn't set up phone access", "Windows Firewall refused the change.")
-        await self.check_phones()
-
-    def _info(self, ok: bool, title: str, text: str) -> None:
-        (InfoBar.success if ok else InfoBar.error)(title, text, duration=6000 if ok else -1,
-                                                   position=InfoBarPosition.TOP, parent=self.window())
-
     def _autostart(self, on: bool) -> None:
         autostart.set_enabled(on)
 
@@ -1517,46 +2126,59 @@ class GeneralPage(Page):
 
 # --- the windows ---------------------------------------------------------------------------------------------------------
 
+class SettingsPage(Page):
+    """Claude (account and Claude Code), Other devices (keys through Tailscale, phone access), and ClaudeIn itself."""
+
+    def __init__(self, svc: "Service", restart: Callable[[], None], quit_: Callable[[], None] | None = None):
+        super().__init__("settings", "Settings")
+        self.claude = ClaudePage(svc)
+        self.devices = OtherDevicesSection(svc)
+        self.general = GeneralPage(svc, restart, quit_)
+        for title, section in (("Claude", self.claude), ("Other devices", self.devices), ("ClaudeIn", self.general)):
+            self.v.addSpacing(8)
+            self.v.addWidget(SubtitleLabel(title))
+            self.v.addWidget(section)
+
+    def refresh(self) -> None:
+        for section in (self.claude, self.devices, self.general):
+            section.refresh()
+
+
+# what each name opens: the three pages, and the older names the tray, notices and other code may still use
+PAGE_OF = {"overview": "overview", "home": "overview",
+           "apps": "apps", "connect": "apps", "devices": "apps", "apikeys": "apps", "usage": "apps", "caps": "apps",
+           "settings": "settings", "claude": "settings", "general": "settings", "phones": "settings"}
+
+
 class SettingsWindow(GlassMixin, FluentWindow):
-    def __init__(self, svc: "Service", open_pairing: Callable[[], None], restart: Callable[[], None], icon,
-                 quit_: Callable[[], None] | None = None):
+    def __init__(self, svc: "Service", restart: Callable[[], None], icon, quit_: Callable[[], None] | None = None):
         super().__init__()
         self._init_glass()
         self.setWindowTitle("ClaudeIn")
         self.setWindowIcon(icon)
-        self.resize(980, 720)
-        self.setMinimumSize(760, 520)
-        self.home = HomePage(svc)
-        self.claude = ClaudePage(svc)
-        self.devices = DevicesPage(svc, open_pairing)
-        self.apikeys = ApiKeysPage(svc)
-        self.usage = UsagePage(svc)
-        self.caps = CapsPage(svc)
-        self.general = GeneralPage(svc, restart, quit_)
-        self.addSubInterface(self.home, FluentIcon.HOME, "Home")
-        self.addSubInterface(self.claude, FluentIcon.ROBOT, "Claude")
-        self.addSubInterface(self.devices, FluentIcon.APPLICATION, "Connected apps")
-        self.addSubInterface(self.apikeys, FluentIcon.CERTIFICATE, "API keys")
-        self.addSubInterface(self.usage, FluentIcon.PIE_SINGLE, "Usage")
-        self.addSubInterface(self.caps, FluentIcon.SPEED_OFF, "Caps")
-        self.addSubInterface(self.general, FluentIcon.SETTING, "General", NavigationItemPosition.BOTTOM)
+        self.resize(1200, 800)
+        self.setMinimumSize(900, 560)
+        self.overview = OverviewPage(svc)
+        self.apps = AppsPage(svc)
+        self.settings = SettingsPage(svc, restart, quit_)
+        self.addSubInterface(self.overview, FluentIcon.HOME, "Overview")
+        self.addSubInterface(self.apps, FluentIcon.APPLICATION, "Apps")
+        self.addSubInterface(self.settings, FluentIcon.SETTING, "Settings", NavigationItemPosition.BOTTOM)
         self.navigationInterface.setExpandWidth(200)
         self.stackedWidget.currentChanged.connect(lambda _: self.refresh())
 
-    def open(self, page: str = "home") -> None:
-        self.switchTo(getattr(self, page))
+    def open(self, page: str = "overview") -> None:
+        """Shows the window at a page: overview, apps, connect (Apps with Connect an app open) or settings."""
+        self.switchTo(getattr(self, PAGE_OF.get(page, "overview")))
         if not self.isVisible():
             self.showNormal()
-            center(self, 1000, 760)
+            center(self, 1200, 800)
         self.showNormal()
+        if page == "connect":
+            self.apps.show_connect()
         self.refresh()
         self.raise_()
         self.activateWindow()
-
-    def open_phone_access(self) -> None:
-        """From the tray: the General page, with the "Phone access" check already running."""
-        self.open("general")
-        asyncio.ensure_future(self.general.check_phones())
 
     def refresh(self) -> None:
         if self.isVisible():
@@ -1594,31 +2216,22 @@ def qr_pixmap(text: str, size: int = 184) -> QPixmap:
     return pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
 
 
-class PairWindow(GlassMixin, FluentWidget):
-    def __init__(self, svc: "Service", icon):
+class PairForm(QWidget):
+    """Connect an app, phone app or website: the app and device (or website), then the code to type."""
+
+    def __init__(self, svc: "Service"):
         super().__init__()
-        self._init_glass()
         self.svc = svc
         self.device_id: str | None = None
-        self.setWindowTitle("Pair a device")
-        self.setWindowIcon(icon)
-        self.resize(680, 680)
-        self.setMinimumSize(600, 640)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(32, 48, 32, 24)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
-        outer.addWidget(TitleLabel("Pair a device"))
 
         self.ask = QWidget()
         a = QVBoxLayout(self.ask)
         a.setContentsMargins(0, 0, 0, 0)
         a.setSpacing(8)
         self.web = False
-        self.kind = SegmentedWidget()
-        self.kind.addItem("phone", "Phone app", lambda *_: self._set_kind(False))
-        self.kind.addItem("web", "Website", lambda *_: self._set_kind(True))
-        self.kind.setCurrentItem("phone")
-        a.addWidget(self.kind, 0, Qt.AlignmentFlag.AlignLeft)
         self.intro = BodyLabel("")
         self.intro.setWordWrap(True)
         a.addWidget(self.intro)
@@ -1632,12 +2245,11 @@ class PairWindow(GlassMixin, FluentWidget):
         self.device = LineEdit()
         self.device.setText("Phone")
         a.addWidget(self.device)
-        self._set_kind(False)
-        go = PrimaryPushButton(FluentIcon.ADD, "Make a code")
-        go.clicked.connect(self._make)
-        a.addWidget(go, 0, Qt.AlignmentFlag.AlignLeft)
-        a.addStretch(1)
-        outer.addWidget(self.ask, 1)
+        self.set_kind(False)
+        make = PrimaryPushButton(FluentIcon.ADD, "Make a code")
+        make.clicked.connect(self._make)
+        a.addWidget(make, 0, Qt.AlignmentFlag.AlignLeft)
+        outer.addWidget(self.ask)
 
         self.result = QWidget()
         r = QVBoxLayout(self.result)
@@ -1657,6 +2269,9 @@ class PairWindow(GlassMixin, FluentWidget):
         self.address.setWordWrap(True)
         self.address.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         left.addWidget(self.address)
+        self.address_b = copy_button(lambda: self._address_value, "Copy address")
+        left.addWidget(self.address_b, 0, Qt.AlignmentFlag.AlignLeft)
+        self._address_value = ""
         left.addSpacing(6)
         left.addWidget(StrongBodyLabel("Code"))
         self.code = TitleLabel("")
@@ -1692,25 +2307,21 @@ class PairWindow(GlassMixin, FluentWidget):
         self.state_text.setWordWrap(True)
         sl.addWidget(self.state_text, 1)
         r.addWidget(self.state)
-        r.addStretch(1)
         done = PushButton("Done")
-        done.clicked.connect(self.close)
+        done.clicked.connect(self.start)
         r.addWidget(done, 0, Qt.AlignmentFlag.AlignRight)
         self.result.hide()
-        outer.addWidget(self.result, 1)
+        outer.addWidget(self.result)
 
     def start(self) -> None:
+        """Back to the questions, with no code on screen."""
         self.device_id = None
+        self.code.setText("")
+        self.qr.clear()
         self.result.hide()
         self.ask.show()
-        if not self.isVisible():
-            self.showNormal()
-            center(self, 680, 680)
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
 
-    def _set_kind(self, web: bool) -> None:
+    def set_kind(self, web: bool) -> None:
         """Phone app or website: the same window, asking for a device name or a website address."""
         self.web = web
         if web:
@@ -1733,20 +2344,21 @@ class PairWindow(GlassMixin, FluentWidget):
         if not app_name or not device:
             InfoBar.warning("Missing name", "Type an app name and a website address." if self.web else
                             "Type an app name and a device name.", duration=4000,
-                            position=InfoBarPosition.TOP, parent=self)
+                            position=InfoBarPosition.TOP, parent=self.window())
             return
         if self.web:
             try:
                 dev, code = self.svc.pair_web(app_name, device)
             except ValueError as e:
                 InfoBar.warning("Can't pair this website", str(e), duration=6000, position=InfoBarPosition.TOP,
-                                parent=self)
+                                parent=self.window())
                 return
             self.device_id = dev.id
             self.for_whom.setText(dev.label)
             self.how.setText("On the website's ClaudeIn page, in a browser on this PC, type the code. The browser "
                              "may ask once to allow access to devices on your local network: allow it.")
-            self.address.setText(f"http://127.0.0.1:{self.svc.local_port or self.svc.settings.local_port}")
+            self._address_value = local_address(self.svc)
+            self.address.setText(self._address_value)
             self.code.setText(shown(code))
             for w in (self.fp_title, self.fp, self.qr, self.qr_note):
                 w.hide()
@@ -1765,6 +2377,7 @@ class PairWindow(GlassMixin, FluentWidget):
         addrs = (ts.addresses if ts.on else []) + home
         self.for_whom.setText(dev.label)
         self.address.setText(address_text(ts, home, port))
+        self._address_value = f"{addrs[0]}:{port}" if addrs else ""
         self.code.setText(shown(code))
         self.fp.setText(f"The app should show a certificate ending in {tls.short_fingerprint(self.svc.folder)}.")
         self.qr.setPixmap(qr_pixmap(qr_payload(addrs, port, code, tls.fingerprint(self.svc.folder),
@@ -1781,7 +2394,7 @@ class PairWindow(GlassMixin, FluentWidget):
             self.state.setStyleSheet("SimpleCardWidget{background:rgba(16,124,16,0.35);border-radius:6px}")
             self.state_icon.setIcon(FluentIcon.ACCEPT)
             self.state_text.setText(f"Paired ✓ The {'website' if dev.is_web else 'device'} has used its code. "
-                                    "You can close this window.")
+                                    "Press Done.")
         elif dev is None:
             self.state.setStyleSheet("")
             self.state_icon.setIcon(FluentIcon.CANCEL)
@@ -1793,9 +2406,7 @@ class PairWindow(GlassMixin, FluentWidget):
                                     "code works once you type it, and expires if not used within 30 minutes. It is "
                                     "never shown again.")
 
-    def closeEvent(self, e):
-        # don't keep the code on screen after closing
-        self.code.setText("")
-        self.qr.clear()
-        self.device_id = None
-        super().closeEvent(e)
+    def hideEvent(self, e):
+        # don't keep the code on screen once it is left
+        self.start()
+        super().hideEvent(e)

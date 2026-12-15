@@ -12,7 +12,7 @@ from qfluentwidgets import Action, FluentIcon
 from qfluentwidgets.components.material import AcrylicSystemTrayMenu
 
 from .panel import Panel
-from .windows import PairWindow, SettingsWindow, status_line
+from .windows import SettingsWindow, status_line
 
 if TYPE_CHECKING:
     from .service import Service
@@ -96,19 +96,19 @@ class Tray(QObject):
         self.svc = svc
         self.icons = {s: icon_for(s) for s in COLOURS}
         self.icon = QSystemTrayIcon(self.icons["normal"])
-        self.settings = SettingsWindow(svc, self.open_pairing, restart, self.icons["normal"], quit_)
+        self.settings = SettingsWindow(svc, restart, self.icons["normal"], quit_)
         self._announced: str | None = None  # the update version already shown in a notice
         self._balloon_page: str | None = None  # what clicking the notice opens
         self.icon.messageClicked.connect(lambda: self._balloon_page and self.open_settings(self._balloon_page))
-        self.pairing = PairWindow(svc, self.icons["normal"])
         self.panel = Panel(svc, self.icons["normal"], self.open_settings, self.open_pairing)
 
         self.menu = AcrylicSystemTrayMenu()
-        self.menu.addAction(Action(FluentIcon.HOME, "Open ClaudeIn", triggered=lambda: self.open_settings("home")))
+        self.menu.addAction(Action(FluentIcon.HOME, "Open ClaudeIn", triggered=lambda: self.open_settings("overview")))
+        self.menu.addAction(Action(FluentIcon.APPLICATION, "Apps", triggered=lambda: self.open_settings("apps")))
+        self.menu.addAction(Action(FluentIcon.ADD, "Connect an app…", triggered=self.open_pairing))
+        self.menu.addSeparator()
         self.pause_action = Action(FluentIcon.PAUSE, "Pause all", triggered=self._toggle_pause)
         self.menu.addAction(self.pause_action)
-        self.menu.addAction(Action(FluentIcon.PHONE, "Phone access", triggered=lambda: self.open_settings("phones")))
-        self.menu.addSeparator()
         self.menu.addAction(Action(FluentIcon.CLOSE, "Quit", triggered=quit_))
         self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self._activated)
@@ -134,12 +134,11 @@ class Tray(QObject):
         if self.panel.isVisible():
             self.panel.refresh()
         self.settings.refresh()
-        self.pairing.refresh()
         r = self.svc.updates.available
         if r is not None and self.svc.updates.status.state == "available" and r.version != self._announced:
             self._announced = r.version  # once per version
-            self.balloon(f"ClaudeIn {r.version} is available. Click here, or open ClaudeIn, General, to install it.",
-                         page="general")
+            self.balloon(f"ClaudeIn {r.version} is available. Click here, or open ClaudeIn, Settings, to install it.",
+                         page="settings")
 
     def _toggle_pause(self) -> None:
         self.svc.scheduler.set_paused(not self.svc.settings.paused)
@@ -148,14 +147,12 @@ class Tray(QObject):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self.panel.toggle(self.icon.geometry())
 
-    def open_settings(self, page: str = "home") -> None:
-        if page == "phones":
-            self.settings.open_phone_access()
-        else:
-            self.settings.open(page)
+    def open_settings(self, page: str = "overview") -> None:
+        """Opens the window at the page named: overview, apps, connect or settings."""
+        self.settings.open(page)
 
     def open_pairing(self) -> None:
-        self.pairing.start()
+        self.settings.open("connect")
 
     def balloon(self, text: str, page: str | None = None) -> None:
         self._balloon_page = page

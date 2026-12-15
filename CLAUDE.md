@@ -5,8 +5,8 @@ Android, Village in `..\PlatformExperimental`, and future apps) use Claude throu
 Claude account the owner picks (browser sign-in inside ClaudeIn), with no API keys. The full plan is in `docs/plan.md`.
 Started 2026-11-15. Phases 1, 2, 3 (client library), 4 (away from home: Tailscale address, the firewall rule, the
 "Phone access" check), 5a (sign-in, finding Claude Code, the update guard), 5b (`ClaudeIn-Setup.exe`, built with
-`Build-Installer.bat`), 9 (web apps: websites pair and connect on 8791) and 10a (API keys for apps without ClaudeIn
-support, `/v1/` on 8791) are built. The broad "Python" firewall rules
+`Build-Installer.bat`), 9 (web apps: websites pair and connect on 8791), 10a (API keys for apps without ClaudeIn
+support, `/v1/` on 8791) and 10d (those keys on the owner's other devices, HTTPS on 8792 through Tailscale) are built. The broad "Python" firewall rules
 stay because Village shares that Python.
 
 ## Working rules
@@ -50,11 +50,14 @@ stay because Village shares that Python.
 14. (2026-12-05, phase 9) Websites may connect, on 8791 only, from a browser on the PC, through **web pairings**: one
     app on one website (its origin). Pairing is the permission (no separate list). With an Origin header the local token
     is never accepted. `/status` sends the account email only to pairings whose email switch the owner turned on.
-15. (2026-12-15, phases 10a–10c; **10a approved and built, 10b and 10c not approved**) Apps without ClaudeIn support may use
+15. (2026-12-15, phases 10a–10d; **10a and 10d approved and built, 10b and 10c not approved**) Apps without ClaudeIn support may use
     **ClaudeIn's own API keys**: a key and an address that behave like Anthropic's (and OpenAI's) API, as close as
     Claude Code allows, running on the owner's plan. These are not Anthropic keys (decision 3 stands). A key is a
-    pairing for one app, on 8791 and this PC only, for the owner's personal use. 10a plain conversations, 10b tool use,
+    pairing for one app, for the owner's personal use, on 8791 (this PC) and, if switched on, 8792 (10d). 10a plain conversations, 10b tool use,
     10c browser-style apps, Docker, thinking and picture links (each the owner's decision first). `docs/plan.md` 4.13.
+    The goal is keys that work everywhere like a normal API key: **10d** opens them to the owner's other devices
+    through Tailscale only (HTTPS on 8792, Tailscale's trusted certificate, two switches off by default). Opening to
+    the internet was offered and not chosen.
 
 ## Fixed technical choices (from the plan)
 

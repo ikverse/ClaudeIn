@@ -542,6 +542,12 @@ other apps. The aim is to be as close to a normal API key as Claude Code allows,
   switch-off, wrong keys counted and blocked as wrong codes are today. The Keys window says the plan is for the
   owner's personal use; keys are not for other people or for a service others use.
 - **Nothing kept:** as in 4.7. No keys, prompts, answers, pictures or tool data in logs or usage records.
+- **On the owner's other devices (phase 10d, owner's choice A, 2026-12-15):** the owner's goal is keys that work
+  everywhere, like a normal API key, not on the PC only. Through Tailscale, not the internet (choice B, opening to the
+  internet, was not chosen). A third door: HTTPS on 8792, on the Tailscale addresses only, with Tailscale's trusted
+  certificate for the PC's Tailscale name (renewed daily), Tailscale devices only, `/v1/` only, keys switched on for
+  it only, behind a main switch (off by default) and a firewall rule for Tailscale only. Also JSON answers
+  (`response_format`, `output_format`), which EGX Analyzer's OpenAI option asks for. Protocol section 6.1.
 
 ## 5. Phases (each approved on its own)
 
@@ -712,6 +718,19 @@ them), keys, model names, reading requests, pictures in order, PDFs, stop sequen
 stopped), every error shape, caps, pause, keep-alives, background priority, keys and tokens at their own doors,
 nothing secret in logs. **Not yet done:** a PDF through the real Claude Code (`tests/test_live.py`, needs a signed-in
 Claude Code), and the 3 real apps.
+
+### Phase 10d: API keys on the owner's other devices (approved 2026-12-15, built)
+Section 4.13, "On the owner's other devices". **Built:** the certificate from Tailscale (`tailscale.py`), the settings
+(`config.py`: `remote_keys`, `remote_key_port`), the per-key switch (`pairing.py`), the Tailscale-only check
+(`netguard.py`), the door (`server.py`), keys checked per door, wrong keys per device and JSON answers (`apikeys.py`),
+opening, closing and renewing (`service.py`), the "ClaudeIn API keys" firewall rule (`firewall.py`), the switches and
+addresses on the API keys page (`windows.py`). **Checked** (`tests/test_remote_keys.py`, with a stand-in for
+Tailscale): the door's address and certificate, keys with and without the switch, the local token and pairing codes
+refused, ClaudeIn's own addresses absent, Host and Origin, non-Tailscale addresses dropped, wrong keys per device,
+switching off, problems shown, opening at start, renewal used at once, JSON object and set-shape answers (whole and
+streamed). **Tried for real (2026-12-15):** Tailscale's certificate, the firewall rule, and EGX Analyzer on the
+phone (after switching on "Use Tailscale DNS" there). **Added on the owner's request:** models per key (all, or the
+ones ticked; a model the key may not use goes to its default; `tests/test_apikeys.py`).
 
 ### Phase 10b: API keys, tool use (not approved yet)
 Section 4.13, "Tool use": the paused run, continuing it from the next request, several tools at once, the wait limit,

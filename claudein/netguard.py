@@ -37,6 +37,15 @@ def allowed(address: str | None) -> bool:
     return ip is not None and any(ip in net for net in _ALLOWED)
 
 
+_TAILSCALE = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
+
+
+def is_tailscale(address: str | None) -> bool:
+    """Phase 10d: the door for API keys on other devices lets in only the owner's Tailscale devices."""
+    ip = _parse(address)
+    return ip is not None and any(ip in net for net in _TAILSCALE)
+
+
 def is_loopback(address: str | None) -> bool:
     ip = _parse(address)
     return ip is not None and ip.is_loopback

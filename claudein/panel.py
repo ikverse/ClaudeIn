@@ -8,21 +8,25 @@ from typing import TYPE_CHECKING, Callable
 
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
-from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, HorizontalSeparator, PrimaryPushButton, ProgressBar,
-                            StrongBodyLabel, TogglePushButton, TransparentPushButton, isDarkTheme)
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
+from qfluentwidgets import (CaptionLabel, FluentIcon, HorizontalSeparator, PrimaryPushButton, ProgressBar, PushButton,
+                            StrongBodyLabel, TransparentPushButton)
 from qframelesswindow import AcrylicWindow
 
-from . import autostart
-from .windows import claude_line, glass_allowed, plan_text, solid, status_line, tint
+from .windows import (copy_button, claude_line, glass_allowed, local_address, paint_plan_bar, plan_text, solid,
+                      status_line, tint)
 
 if TYPE_CHECKING:
     from .service import Service
 
-WIDTH = 440  # wide enough for the four bottom buttons' names in full
+WIDTH = 460  # wide enough for the three buttons' names in full
+
+DOT = {"normal": "#6ccb5f", "working": "#4cc2ff", "paused": "#ffb44c", "problem": "#ff99a4"}
 
 
 class Panel(AcrylicWindow):
+    """Status, the plan, three quick buttons (Pause, Copy address, Connect app) and links to the three pages."""
+
     def __init__(self, svc: "Service", icon: QIcon, open_settings: Callable[[str], None],
                  open_pairing: Callable[[], None]):
         super().__init__()
@@ -47,23 +51,21 @@ class Panel(AcrylicWindow):
         self.status = CaptionLabel("")
         names.addWidget(self.status)
         top.addLayout(names, 1)
+        self.dot = QLabel()
+        self.dot.setFixedSize(10, 10)
+        top.addWidget(self.dot)
         v.addLayout(top)
 
-        tiles = QHBoxLayout()
-        self.run_tile = TogglePushButton(FluentIcon.PLAY, "Running")
-        self.run_tile.setMinimumHeight(56)
-        self.run_tile.toggled.connect(lambda on: self.svc.scheduler.set_paused(not on))
-        self.start_tile = TogglePushButton(FluentIcon.POWER_BUTTON, "Start with Windows")
-        self.start_tile.setMinimumHeight(56)
-        self.start_tile.toggled.connect(self._autostart)
-        tiles.addWidget(self.run_tile)
-        tiles.addWidget(self.start_tile)
-        v.addLayout(tiles)
-
-        v.addWidget(BodyLabel("Plan · 5-hour window"))
+        plan_head = QHBoxLayout()
+        plan_head.addWidget(CaptionLabel("Plan · 5-hour window"))
+        plan_head.addStretch(1)
+        self.pct = StrongBodyLabel("")
+        plan_head.addWidget(self.pct)
+        v.addLayout(plan_head)
         self.bar = ProgressBar()
         v.addWidget(self.bar)
         self.plan = CaptionLabel("")
+        self.plan.setWordWrap(True)
         v.addWidget(self.plan)
         self.claude = CaptionLabel("")
         self.claude.setWordWrap(True)
@@ -76,41 +78,49 @@ class Panel(AcrylicWindow):
         self.setup_b.clicked.connect(lambda: self._setup(open_settings))
         v.addWidget(self.setup_b)
 
+        tiles = QHBoxLayout()
+        tiles.setSpacing(8)
+        self.pause_b = PushButton(FluentIcon.PAUSE, "Pause")
+        self.pause_b.clicked.connect(lambda: self.svc.scheduler.set_paused(not self.svc.settings.paused))
+        self.copy_b = copy_button(lambda: local_address(self.svc), "Copy address")
+        self.connect_b = PushButton(FluentIcon.ADD, "Connect app")
+        self.connect_b.clicked.connect(lambda: (self.hide(), open_pairing()))
+        for b in (self.pause_b, self.copy_b, self.connect_b):
+            b.setMinimumHeight(44)
+            tiles.addWidget(b, 1)
+        v.addLayout(tiles)
+
         v.addWidget(HorizontalSeparator())
         bottom = QHBoxLayout()
-        for icon_, text, action in ((FluentIcon.ADD, "Pair", open_pairing),
-                                    (FluentIcon.PHONE, "Phones", lambda: open_settings("phones")),
-                                    (FluentIcon.PIE_SINGLE, "Usage", lambda: open_settings("usage")),
-                                    (FluentIcon.SETTING, "Settings", lambda: open_settings("home"))):
-            b = TransparentPushButton(icon_, text)
-            b.clicked.connect(lambda _=False, a=action: (self.hide(), a()))
+        self.links: dict[str, TransparentPushButton] = {}
+        for page, text in (("overview", "Overview"), ("apps", "Apps"), ("settings", "Settings")):
+            b = TransparentPushButton(text)
+            b.clicked.connect(lambda _=False, p=page: (self.hide(), open_settings(p)))
             bottom.addWidget(b)
+            self.links[page] = b
+        bottom.addStretch(1)
         v.addLayout(bottom)
 
-    def _autostart(self, on: bool) -> None:
-        if on != autostart.enabled():
-            autostart.set_enabled(on)
-
     def _setup(self, open_settings: Callable[[str], None]) -> None:
-        """Signed out: start the browser sign-in and show its progress. Anything else wrong: show the Claude page."""
+        """Signed out: start the browser sign-in and show its progress. Anything else wrong: show Settings."""
         c = self.svc.claude
         self.hide()
-        open_settings("claude")
+        open_settings("settings")
         if c.state == "ok" and c.signed_in is not True and c.login.state != "waiting":
             asyncio.ensure_future(self.svc.sign_in())
 
     def refresh(self) -> None:
+        from .tray import state_of
+
         st = self.svc.status()
         self.status.setText(status_line(st) if not st["problems"] else
                             ("Paused" if st["paused"] else "Running") + " · problem")
-        for w, on in ((self.run_tile, not st["paused"]), (self.start_tile, autostart.enabled())):
-            w.blockSignals(True)
-            w.setChecked(on)
-            w.blockSignals(False)
-        self.run_tile.setText("Running" if not st["paused"] else "Paused")
-        self.run_tile.setIcon(FluentIcon.PLAY if not st["paused"] else FluentIcon.PAUSE)
+        self.dot.setStyleSheet(f"background:{DOT[state_of(st)]};border-radius:5px")
+        self.pause_b.setText("Resume" if st["paused"] else "Pause")
+        self.pause_b.setIcon(FluentIcon.PLAY if st["paused"] else FluentIcon.PAUSE)
         pct, words = plan_text(st["plan"])
-        self.bar.setValue(pct)
+        paint_plan_bar(self.bar, pct)
+        self.pct.setText(f"{pct}%" if st["plan"] else "")
         self.plan.setText(words)
         self.claude.setText(claude_line(st))
         self.problem.setText("\n".join(st["problems"]))

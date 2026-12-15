@@ -25,6 +25,7 @@ Later additions, all announced by the feature `timing`: timing facts on `done` (
 | Programs on the PC | `http://127.0.0.1:8791` | never leaves the PC | `Authorization: Bearer <token>` from `%USERPROFILE%\.claudein\local.json` |
 | Websites, in a browser on the PC | `http://127.0.0.1:8791` | never leaves the PC; only pages of the paired website | `Authorization: Bearer <website pairing code>` |
 | Apps with an API key (section 6) | `http://127.0.0.1:8791/v1/…` | never leaves the PC | `x-api-key: <key>` or `Authorization: Bearer <key>` |
+| Apps with an API key on the owner's other devices (section 6.1) | `https://<PC's Tailscale name>:8792/v1/…` | Tailscale only; a certificate every device trusts | the same, for keys switched on for other devices |
 
 - The phone port only accepts this PC, home networks (10.x, 172.16–31.x, 192.168.x, fe80::/10, fc00::/7) and Tailscale
   (100.64.0.0/10, fd7a:115c:a1e0::/48). The local port only accepts this PC.
@@ -444,6 +445,11 @@ websites (blocked for an hour after 20). A request with an `Origin` header (a pa
 `opus`/`sonnet`/`haiku`/`fable` or with a date or `-latest` at the end. Any other name (an older Claude, `gpt-…`) uses
 the key's default model.
 
+**Models per key.** Each key may use all models (the default) or only the ones the owner ticks ("Models" on the API
+keys page). `/v1/models` then lists only those (and, when the app has "Allowed models", only those in both lists). A
+model the key may not use is answered by the key's default model, which is always one of the key's models, so the
+app keeps working.
+
 **What is read.**
 - `system` as text or text blocks (OpenAI: `system` and `developer` messages). No system prompt: a plain "You are
   Claude…" one.
@@ -482,7 +488,37 @@ Code's token counts; when ClaudeIn stopped the answer itself, a rough count.
 
 Once a stream has started, a failure is an `error` event (OpenAI: a `data: {"error": …}` line, then `[DONE]`).
 
+**Answers as JSON.** OpenAI's `response_format` `{"type": "json_object"}`: Claude is told to answer with one JSON
+object only, and ClaudeIn removes code fences or words around it. A `json_schema` (OpenAI's `response_format`, or
+Anthropic's `output_format` / `output_config.format`) whose top-level `type` is `"object"` and that is at most 16 KB
+is handed to Claude Code as a set shape (as `output_schema`), and the answer is that JSON; any other shape becomes
+plain JSON as above. In a stream, a JSON answer comes in one piece at the end (with keep-alives until then).
+
 **What can never match:** temperature-type settings, the pause before the first word (shorter for follow-ups, 4.1),
 batches, file uploads and caching, and continuing an answer the app has started. Answers can differ slightly from the
 real API's, because earlier turns reach Claude as text. Apps that ask on every keystroke (code autocomplete) are a
 poor fit.
+
+### 6.1 API keys on the owner's other devices (phase 10d)
+
+Phones, tablets and other computers with the owner's Tailscale on them may use a key at home and away, like a normal
+API key, with no pairing:
+
+| The app uses | Address (Base URL) |
+|---|---|
+| the Anthropic API | `https://<PC's Tailscale name>:8792`, such as `https://my-pc.example.ts.net:8792` |
+| the OpenAI API | the same with `/v1` |
+
+- **Two switches, both off by default:** "API keys on my other devices" on the API keys page (the door), and "Other
+  devices" on each key. A key without it is refused there with 403 `permission_error`.
+- **The door** listens on the PC's Tailscale addresses only, and lets in only Tailscale devices (100.64.0.0/10,
+  fd7a:115c:a1e0::/48). One Windows Firewall rule, "ClaudeIn API keys", allows port 8792 from Tailscale only, for
+  ClaudeIn's program only; the API keys page sets it up (Windows asks once). Nothing is opened to the internet.
+- **The certificate** is Tailscale's own for the PC's Tailscale name (`tailscale cert`, from Let's Encrypt), so every
+  device trusts it. It needs MagicDNS and HTTPS Certificates switched on in Tailscale's admin page. ClaudeIn asks
+  Tailscale for it when the door opens and once a day after; a renewed one is used at once. Getting it puts the
+  Tailscale name in the public list of certificates (only the name).
+- **Only the `/v1/` addresses**, only API keys (not the local token or pairing codes). `Host` must be the Tailscale name
+  or address with the port. A request with an `Origin` header is 403. Wrong keys count per device (blocked for an hour
+  after 20), apart from programs on the PC.
+- Everything else is as in section 6.

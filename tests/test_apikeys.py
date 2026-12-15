@@ -511,3 +511,46 @@ async def test_javascript_libraries(svc, base, key):
     out, err = await asyncio.wait_for(proc.communicate(), 60)
     assert proc.returncode == 0, err.decode()
     assert json.loads(out.decode().strip().splitlines()[-1]) == ["ready"] * 4
+
+
+# --- models per key -------------------------------------------------------------------------------------------------------
+
+def test_key_models_stored(tmp_path):
+    p = Pairings(tmp_path)
+    d, _ = p.pair_key("Picky", "claude-sonnet-5-5", models=["claude-opus-5-5", "claude-haiku-5-5"])
+    assert d.models == ["claude-opus-5-5", "claude-haiku-5-5"]
+    assert d.default_model == "claude-opus-5-5"  # the default must be one of the key's models
+    p.set_key_options(d.id, models=["claude-haiku-5-5"])
+    assert d.default_model == "claude-haiku-5-5"
+    with pytest.raises(ValueError):
+        p.set_key_options(d.id, default_model="claude-opus-5-5")
+    p.set_key_options(d.id, models=[])  # back to all models
+    p.set_key_options(d.id, default_model="claude-opus-5-5")
+    assert Pairings(tmp_path).devices[d.id].models == []
+
+
+def test_old_keys_have_all_models(tmp_path):
+    (tmp_path / "devices.json").write_text(json.dumps({
+        "devices": [{"id": "k", "app_id": "a", "app_name": "A", "device": "API key", "code_hash": "x",
+                     "created": 1.0, "kind": "key", "default_model": "claude-sonnet-5-5"}], "apps": {}}),
+        encoding="utf-8")
+    assert Pairings(tmp_path).devices["k"].models == []
+
+
+def test_pick_model_within_the_key():
+    d = dev(default_model="claude-haiku-5-5", models=["claude-haiku-5-5", "claude-sonnet-5-5"])
+    assert pick_model("claude-sonnet-5-5", d) == "claude-sonnet-5-5"
+    assert pick_model("claude-opus-5-5", d) == "claude-haiku-5-5"  # not allowed for this key: the default answers
+    assert apikeys.allowed_models(d, []) == ["claude-haiku-5-5", "claude-sonnet-5-5"]
+    assert apikeys.allowed_models(d, ["claude-sonnet-5-5"]) == ["claude-sonnet-5-5"]
+    assert apikeys.allowed_models(dev(), ["claude-opus-5-5"]) == ["claude-opus-5-5"]
+
+
+async def test_model_list_and_choice_per_key(svc, base, fake):
+    _, k = svc.pair_key("Picky", "claude-haiku-5-5", models=["claude-haiku-5-5", "claude-sonnet-5-5"])
+    c = oai(base, k)
+    assert [m.id async for m in c.models.list()] == ["claude-sonnet-5-5", "claude-haiku-5-5"]
+    await c.chat.completions.create(model="claude-opus-5-5", messages=USER)
+    assert fake.calls[-1][1].model == "claude-haiku-5-5"
+    with pytest.raises(openai.NotFoundError):
+        await c.models.retrieve("claude-opus-5-5")

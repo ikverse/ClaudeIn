@@ -59,6 +59,12 @@ WEB_LINKS_LATER = "Pictures and documents given as web links aren't available th
 
 API_PATHS = ("/v1/", "/messages", "/chat/completions", "/models")
 
+#: Set on the door for the owner's other devices (phase 10d): only keys switched on for it work there.
+REMOTE_DOOR = web.AppKey("remote_door", bool)
+
+#: Added to the system prompt when an app asks for JSON without a shape (OpenAI's json_object).
+JSON_ONLY = "Answer with one JSON object only: no words before or after it, and no code fences."
+
 
 def is_api_path(path: str) -> bool:
     return path.startswith(API_PATHS)
@@ -133,14 +139,24 @@ def failure(done: dict, limits: dict | None) -> ApiError:
 # --- models --------------------------------------------------------------------------------------------------------------
 
 def pick_model(asked: Any, dev: Device) -> str:
-    """The model to use: a Claude name ClaudeIn knows as sent; anything else (old names, gpt-…) the key's default."""
+    """The model to use: a Claude name ClaudeIn knows as sent; anything else (old names, gpt-…), and a model the key
+    may not use, the key's default."""
     default = dev.default_model or "claude-sonnet-5-5"
     if not isinstance(asked, str):
         return default
     m = asked.strip().lower()
     m = _ALIASES.get(m, m)
     m = re.sub(r"-(\d{8}|latest)$", "", m)
-    return m if m in _KNOWN_IDS else default
+    if m not in _KNOWN_IDS or (dev.models and m not in dev.models):
+        return default
+    return m
+
+
+def allowed_models(dev: Device, app_models: list[str]) -> list[str]:
+    """What a key may use: its own list and the app's "Allowed models", each when set (empty = no limit)."""
+    if dev.models and app_models:
+        return [m for m in dev.models if m in app_models] or ["(none)"]
+    return list(dev.models or app_models)
 
 
 def model_list(allowed: list[str]) -> dict:
@@ -394,6 +410,66 @@ def parse_openai(o: Any, dev: Device) -> tuple[RunSpec, bool, bool]:
     return spec, bool(o.get("stream")), bool(opts.get("include_usage"))
 
 
+def _schema_of(fmt: Any) -> dict | None:
+    """The JSON Schema in an answer-format request, if it is one ClaudeIn can hand to Claude Code."""
+    if not isinstance(fmt, dict):
+        return None
+    schema = fmt.get("schema")
+    if schema is None and isinstance(fmt.get("json_schema"), dict):
+        schema = fmt["json_schema"].get("schema")
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return None
+    if len(json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > runs.MAX_SCHEMA_BYTES:
+        return None
+    return schema
+
+
+def answer_format(o: Any, openai: bool) -> tuple[bool, dict | None]:
+    """(JSON wanted, the exact shape if there is one). OpenAI: response_format json_object or json_schema. Anthropic:
+    output_format, or output_config.format, of type json_schema. A shape ClaudeIn can't use becomes plain JSON."""
+    if not isinstance(o, dict):
+        return False, None
+    if openai:
+        fmt = o.get("response_format")
+    else:
+        fmt = o.get("output_format")
+        if fmt is None and isinstance(o.get("output_config"), dict):
+            fmt = o["output_config"].get("format")
+    if not isinstance(fmt, dict) or fmt.get("type") not in ("json_object", "json_schema"):
+        return False, None
+    return True, _schema_of(fmt) if fmt.get("type") == "json_schema" else None
+
+
+def json_only(text: str) -> str:
+    """The JSON in an answer, without code fences or words around it. The text as it was when no JSON is found."""
+    t = text.strip()
+    fence = re.fullmatch(r"```[a-zA-Z]*\s*(.*?)\s*```", t, re.S)
+    if fence:
+        t = fence.group(1).strip()
+    try:
+        json.loads(t)
+        return t
+    except ValueError:
+        pass
+    for opener, closer in (("{", "}"), ("[", "]")):
+        a, b = t.find(opener), t.rfind(closer)
+        if 0 <= a < b:
+            try:
+                json.loads(t[a:b + 1])
+                return t[a:b + 1]
+            except ValueError:
+                continue
+    return text
+
+
+def apply_format(spec: RunSpec, want_json: bool, schema: dict | None) -> None:
+    """Asks Claude for JSON: in a set shape through Claude Code when there is one, else by instruction."""
+    if schema is not None:
+        spec.output_schema = schema
+    elif want_json:
+        spec.system = (spec.system + "\n\n" + JSON_ONLY).strip()
+
+
 def estimate_tokens(spec: RunSpec) -> int:
     chars = len(spec.system) + len(spec.prompt) + sum(len(t.text) for t in spec.history)
     pictures = len(spec.images) + sum(len(t.images) for t in spec.history)
@@ -498,7 +574,8 @@ class ApiDoor:
     async def _key(self, request: web.Request) -> Device:
         """The key's pairing, or an ApiError. Wrong keys are counted apart from programs and websites."""
         svc = self.service
-        guard_key = "apikey"
+        remote = bool(request.app.get(REMOTE_DOOR, False))
+        guard_key = f"apikey:{request.remote}" if remote else "apikey"  # other devices: counted per device
         if svc.guard.blocked(guard_key):
             raise ApiError(429, "rate_limit_error", "Too many wrong API keys. Try again in an hour.", 3600)
         sent = request.headers.get("x-api-key", "").strip()
@@ -514,6 +591,9 @@ class ApiDoor:
         svc.guard.succeeded(guard_key)
         if not dev.enabled:
             raise ApiError(401, "authentication_error", "This API key is switched off in ClaudeIn on the PC.")
+        if remote and not (dev.remote and svc.settings.remote_keys):
+            raise ApiError(403, "permission_error", "This API key works only on the PC. In ClaudeIn, on the API keys "
+                                                    "page, switch on “Other devices” for it.")
         svc.changed()
         return dev
 
@@ -533,7 +613,7 @@ class ApiDoor:
         except ApiError as e:
             return error_response(e, openai)
         app = self.service.pairings.apps.get(dev.app_id)
-        return web.json_response(model_list(app.models if app else []))
+        return web.json_response(model_list(allowed_models(dev, app.models if app else [])))
 
     async def model(self, request: web.Request) -> web.Response:
         openai = "anthropic-version" not in request.headers
@@ -542,7 +622,7 @@ class ApiDoor:
         except ApiError as e:
             return error_response(e, openai)
         app = self.service.pairings.apps.get(dev.app_id)
-        for m in model_list(app.models if app else [])["data"]:
+        for m in model_list(allowed_models(dev, app.models if app else []))["data"]:
             if m["id"] == request.match_info["model"]:
                 return web.json_response(m)
         return error_response(ApiError(404, "not_found_error", f"model: {request.match_info['model']}"), openai)
@@ -569,18 +649,25 @@ class ApiDoor:
     async def messages(self, request: web.Request) -> web.StreamResponse:
         try:
             dev = await self._key(request)
-            spec, stream = parse_anthropic(await self._json(request), dev)
+            body = await self._json(request)
+            spec, stream = parse_anthropic(body, dev)
         except ApiError as e:
             return error_response(e, False)
-        return await self._answer(request, dev, spec, stream, openai=False, usage_chunk=False)
+        want_json, schema = answer_format(body, openai=False)
+        apply_format(spec, want_json, schema)
+        return await self._answer(request, dev, spec, stream, openai=False, usage_chunk=False, want_json=want_json)
 
     async def chat(self, request: web.Request) -> web.StreamResponse:
         try:
             dev = await self._key(request)
-            spec, stream, usage_chunk = parse_openai(await self._json(request), dev)
+            body = await self._json(request)
+            spec, stream, usage_chunk = parse_openai(body, dev)
         except ApiError as e:
             return error_response(e, True)
-        return await self._answer(request, dev, spec, stream, openai=True, usage_chunk=usage_chunk)
+        want_json, schema = answer_format(body, openai=True)
+        apply_format(spec, want_json, schema)
+        return await self._answer(request, dev, spec, stream, openai=True, usage_chunk=usage_chunk,
+                                  want_json=want_json)
 
     def _start(self, dev: Device, spec: RunSpec) -> Run:
         svc = self.service
@@ -594,15 +681,15 @@ class ApiDoor:
         return run
 
     async def _answer(self, request: web.Request, dev: Device, spec: RunSpec, stream: bool, openai: bool,
-                      usage_chunk: bool) -> web.StreamResponse:
+                      usage_chunk: bool, want_json: bool = False) -> web.StreamResponse:
         run = self._start(dev, spec)
         if run.result is not None and str(run.result.get("ending", "")).startswith("failed"):
             return error_response(failure(run.result, self.service.runner.last_limits), openai)  # refused at once
         gate = TextGate(spec.stop_sequences, spec.max_tokens)
         try:
             if stream:
-                return await self._stream(request, run, gate, openai, usage_chunk)
-            return await self._whole(request, run, gate, openai)
+                return await self._stream(request, run, gate, openai, usage_chunk, want_json)
+            return await self._whole(request, run, gate, openai, want_json)
         finally:
             if run.result is None:  # the app went away, or the answer was stopped early
                 run.close(ending=_ending_for(gate))
@@ -648,7 +735,16 @@ class ApiDoor:
             return "refusal"
         return "end_turn"
 
-    async def _whole(self, request: web.Request, run: Run, gate: TextGate, openai: bool) -> web.Response:
+    @staticmethod
+    def _final_text(text: str, done: dict | None, want_json: bool) -> str:
+        """The answer as the app gets it: the shaped answer when Claude Code made one, the JSON alone when JSON was
+        asked for, else the words as they came."""
+        if done is not None and done.get("structured") is not None:
+            return json.dumps(done["structured"], ensure_ascii=False)
+        return json_only(text) if want_json else text
+
+    async def _whole(self, request: web.Request, run: Run, gate: TextGate, openai: bool,
+                     want_json: bool = False) -> web.Response:
         parts: list[str] = []
         done = None
         async for kind, value in self._events(request, run, gate):
@@ -659,7 +755,7 @@ class ApiDoor:
         if done is not None and (str(done.get("ending") or "").startswith("failed") or not gate.sent and
                                  done.get("ending") in ("stopped", "rounds")):
             return error_response(failure(done, self.service.runner.last_limits), openai)
-        text = "".join(parts)
+        text = self._final_text("".join(parts), done, want_json)
         reason = self._stop_reason(done, gate)
         u = _usage(done, run.spec, gate)
         if openai:
@@ -676,7 +772,10 @@ class ApiDoor:
             headers={"request-id": request_id()}, dumps=lambda o: json.dumps(o, ensure_ascii=False))
 
     async def _stream(self, request: web.Request, run: Run, gate: TextGate, openai: bool,
-                      usage_chunk: bool) -> web.StreamResponse:
+                      usage_chunk: bool, want_json: bool = False) -> web.StreamResponse:
+        # JSON is sent in one piece at the end, once it can be cleaned (or taken from Claude Code's set shape).
+        hold = want_json or run.spec.output_schema is not None
+        held: list[str] = []
         resp = web.StreamResponse(headers={"Content-Type": "text/event-stream; charset=utf-8",
                                            "Cache-Control": "no-cache", "request-id": request_id()})
         msg_id = ("chatcmpl-" if openai else "msg_") + secrets.token_hex(12)
@@ -703,22 +802,30 @@ class ApiDoor:
                     "stop_reason": None, "stop_sequence": None,
                     "usage": {"input_tokens": estimate_tokens(run.spec), "output_tokens": 1}}})
             block_open = False
+
+            async def send_text(value: str) -> None:
+                nonlocal block_open
+                if openai:
+                    await send(None, chunk({"content": value}))
+                    return
+                if not block_open:
+                    await send("content_block_start", {"type": "content_block_start", "index": 0,
+                                                       "content_block": {"type": "text", "text": ""}})
+                    block_open = True
+                await send("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                                   "delta": {"type": "text_delta", "text": value}})
+
             async for kind, value in self._events(request, run, gate):
+                if kind == "text" and hold:
+                    held.append(value)
+                    kind = "wait"  # the app still hears that ClaudeIn is working
                 if kind == "wait":
                     if openai:
                         await resp.write(b": ping\n\n")
                     else:
                         await send("ping", {"type": "ping"})
                 elif kind == "text":
-                    if openai:
-                        await send(None, chunk({"content": value}))
-                    else:
-                        if not block_open:
-                            await send("content_block_start", {"type": "content_block_start", "index": 0,
-                                                               "content_block": {"type": "text", "text": ""}})
-                            block_open = True
-                        await send("content_block_delta", {"type": "content_block_delta", "index": 0,
-                                                           "delta": {"type": "text_delta", "text": value}})
+                    await send_text(value)
                 elif kind == "end":
                     done = value
                     if done is not None and (str(done.get("ending") or "").startswith("failed") or not gate.sent
@@ -728,6 +835,10 @@ class ApiDoor:
                         if openai:
                             await send(None, "[DONE]")
                         break
+                    if hold:
+                        final = self._final_text("".join(held), done, want_json)
+                        if final:
+                            await send_text(final)
                     reason = self._stop_reason(done, gate)
                     u = _usage(done, run.spec, gate)
                     if openai:

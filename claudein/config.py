@@ -46,6 +46,8 @@ class Settings:
     restart_if_stopped: bool = False  # the restart task (every 5 minutes); off by default since phase 7
     keep_warm: bool = True  # keep Claude Code open after an answer, so a follow-up question starts about 1 s sooner
     warm_idle_min: float = 10  # how long it stays open with no follow-up (1-60)
+    remote_keys: bool = False  # phase 10d: API keys on the owner's other devices, through Tailscale (off by default)
+    remote_key_port: int = 8792  # phase 10d: the HTTPS door for those keys, on the Tailscale address only
 
     def clamp(self) -> "Settings":
         self.workers = max(1, min(4, int(self.workers)))

@@ -179,7 +179,7 @@ def main(argv: list[str]) -> int:
             svc.scheduler.set_keep_awake(True)  # "Keep PC awake" was left on
         holder["tray"] = Tray(svc, quit_, restart)
         if svc.claude.needs_setup():  # first run, or Claude Code or the sign-in is missing: show the two steps
-            holder["tray"].open_settings("claude")
+            holder["tray"].open_settings("settings")
         await done.wait()
         holder["tray"].hide()
         await svc.stop()

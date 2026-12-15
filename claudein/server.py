@@ -5,6 +5,8 @@
 - Programs on this PC: plain HTTP on 127.0.0.1:8791, with the token from local.json.
 - Apps with a ClaudeIn API key (phase 10a): the same 127.0.0.1:8791, on the /v1/ addresses only, speaking the
   Anthropic and OpenAI API (apikeys.py). Keys work nowhere else, and nothing else works there.
+- API keys on the owner's other devices (phase 10d): HTTPS on port 8792, on the Tailscale address only, with
+  Tailscale's trusted certificate. Only Tailscale devices, only keys switched on for it, only the /v1/ addresses.
 - Websites (web apps): the same 127.0.0.1:8791, from a page in the browser on this PC. A request with an Origin header
   is let in only if that website has a switched-on web pairing, and then only with that pairing's code (never the
   local token). The browser's permission check (OPTIONS) is answered, and every answer carries the CORS headers.
@@ -86,6 +88,8 @@ class Server:
     def __init__(self, service: "Service"):
         self.service = service
         self.api = apikeys.ApiDoor(service, keepalive=lambda: KEEPALIVE_S)
+        self.remote_allowed = netguard.is_tailscale  # who may use the door for other devices (tests replace it)
+        self.remote_hosts: set[str] = set()  # the Host values that door answers to: its Tailscale name and addresses
 
     # --- the two apps ------------------------------------------------------------------------------------------------
 
@@ -94,6 +98,27 @@ class Server:
 
     def local_app(self) -> web.Application:
         return self._app(local=True)
+
+    def remote_app(self) -> web.Application:
+        """Phase 10d: the HTTPS door for API keys on the owner's other devices. Only the /v1/ addresses."""
+        @web.middleware
+        async def guard(request: web.Request, handler):
+            openai = "anthropic-version" not in request.headers
+            if not self.remote_allowed(request.remote):
+                if request.transport is not None:
+                    request.transport.close()
+                return apikeys.error_response(apikeys.ApiError(403, "permission_error", "Not allowed."), openai)
+            if request.host.lower() not in self.remote_hosts:  # DNS rebinding, as on the program port
+                return apikeys.error_response(apikeys.ApiError(403, "permission_error", "Not allowed."), openai)
+            if request.headers.get("Origin") is not None:  # browser apps come in phase 10c
+                return apikeys.error_response(apikeys.ApiError(
+                    403, "permission_error", "Apps in a browser can't use ClaudeIn API keys yet."), openai)
+            return await handler(request)
+
+        app = web.Application(middlewares=[guard], client_max_size=32 * 1024 * 1024)
+        app[apikeys.REMOTE_DOOR] = True
+        self.api.routes(app)
+        return app
 
     def _app(self, local: bool) -> web.Application:
         @web.middleware

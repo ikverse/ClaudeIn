@@ -662,19 +662,19 @@ async def test_the_settings_window_and_panel_build_with_the_claude_parts(qapp, s
     from claudein.windows import SettingsWindow
 
     opened = []
-    window = SettingsWindow(svc, lambda: None, lambda: None, QIcon())
+    window = SettingsWindow(svc, lambda: None, QIcon())
     panel = Panel(svc, QIcon(), opened.append, lambda: None)
-    window.open("claude")
-    assert window.stackedWidget.currentWidget() is window.claude
-    window.home.refresh()
-    assert window.home.setup_b.isHidden()  # signed in: nothing to set up
+    window.open("settings")
+    assert window.stackedWidget.currentWidget() is window.settings
+    window.overview.refresh()
+    assert window.overview.setup_b.isHidden()  # signed in: nothing to set up
     panel.refresh()
     assert panel.setup_b.isHidden()
     cli.signed_in = False
     await svc.recheck_claude()
-    window.home.refresh()
+    window.overview.refresh()
     panel.refresh()
-    assert not window.home.setup_b.isHidden() and not panel.setup_b.isHidden()
+    assert not window.overview.setup_b.isHidden() and not panel.setup_b.isHidden()
     assert panel.setup_b.text() == "Sign in with Claude" and "signed out" in panel.problem.text()
     svc.claude._find = lambda c: None
     await svc.recheck_claude()

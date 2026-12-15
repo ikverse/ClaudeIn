@@ -112,6 +112,8 @@ class Device:
     show_email: bool = False  # web and phone pairings: /status may include the Claude account's email
     default_model: str | None = None  # API keys: the model used when an app asks for a name ClaudeIn doesn't know
     priority: str = "interactive"  # API keys: "interactive" or "background" (waits behind every person)
+    remote: bool = False  # API keys (phase 10d): may also be used from the owner's other devices, through Tailscale
+    models: list[str] = field(default_factory=list)  # API keys: the models this key may use; empty = all
 
     @property
     def is_web(self) -> bool:
@@ -202,9 +204,21 @@ class Pairings:
         self.save()
         return dev, code
 
-    def pair_key(self, app_name: str, default_model: str, priority: str = "interactive") -> tuple[Device, str]:
-        """A new API key for one app. Returns it and the key, which is shown once and never kept."""
+    @staticmethod
+    def _key_models(models: list[str] | None) -> list[str]:
+        out = list(dict.fromkeys(m.strip() for m in (models or []) if m.strip()))
+        if any(not re.fullmatch(r"[a-z0-9.\-]{3,60}", m) for m in out):
+            raise ValueError("Models must be model ids, such as claude-sonnet-5-5.")
+        return out
+
+    def pair_key(self, app_name: str, default_model: str, priority: str = "interactive",
+                 remote: bool = False, models: list[str] | None = None) -> tuple[Device, str]:
+        """A new API key for one app. Returns it and the key, which is shown once and never kept. [models]: the
+        models it may use (empty or None = all); the default model must be one of them."""
         app_name, default_model = app_name.strip(), default_model.strip()
+        models = self._key_models(models)
+        if models and default_model not in models:
+            default_model = models[0]
         aid = app_id(app_name)
         if not aid:
             raise ValueError("An app name is needed.")
@@ -215,18 +229,29 @@ class Pairings:
         key = random_key()
         dev = Device(id=uuid.uuid4().hex[:12], app_id=aid, app_name=app_name, device="API key",
                      code_hash=hash_code(key), created=time.time(), kind="key", default_model=default_model,
-                     priority=priority)
+                     priority=priority, remote=bool(remote), models=models)
         self.devices[dev.id] = dev
         self.ensure_app(aid, app_name, save=False)
         self.save()
         return dev, key
 
-    def set_key_options(self, device_id: str, default_model: str | None = None, priority: str | None = None) -> None:
+    def set_key_options(self, device_id: str, default_model: str | None = None, priority: str | None = None,
+                        remote: bool | None = None, models: list[str] | None = None) -> None:
+        """Changes a key's settings. [models]: [] for all models, or the ones it may use; when the default is no longer
+        among them, the default moves to the first of them."""
         dev = self.devices[device_id]
+        if remote is not None:
+            dev.remote = bool(remote)
+        if models is not None:
+            dev.models = self._key_models(models)
+            if dev.models and dev.default_model not in dev.models:
+                dev.default_model = dev.models[0]
         if default_model is not None:
             default_model = default_model.strip()
             if not re.fullmatch(r"[a-z0-9.\-]{3,60}", default_model):
                 raise ValueError("The default model must be a model id, such as claude-sonnet-5-5.")
+            if dev.models and default_model not in dev.models:
+                raise ValueError("The default model must be one of the key's models.")
             dev.default_model = default_model
         if priority is not None:
             if priority not in KEY_PRIORITIES:
