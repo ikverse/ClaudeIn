@@ -28,6 +28,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, EditableComboBox,
                             TableWidget, TitleLabel, isDarkTheme)
 
 from . import autostart, tailscale, tls
+from .apikeys import KNOWN_MODELS
 from .charts import ShareList, StackedBars, ending_colour, series_colour
 from .claudecode import INSTALL_PAGE, KNOWN_GOOD, safe_link
 from .pairing import shown
@@ -512,7 +513,12 @@ class DevicesPage(Page):
         self._shape = shape
         clear(self.list)
         by_app: dict[str, list] = {}
+        keys: dict[str, int] = {}
         for d in p.devices.values():
+            if d.is_key:  # API keys have their own page
+                keys[d.app_id] = keys.get(d.app_id, 0) + 1
+                by_app.setdefault(d.app_id, [])
+                continue
             by_app.setdefault(d.app_id, []).append(d)
         app_ids = list(dict.fromkeys(list(by_app) + [a for a in p.apps if a != "claudein"]))
         if not app_ids:
@@ -529,7 +535,9 @@ class DevicesPage(Page):
             sites = sum(1 for d in devices if d.is_web)
             parts = [f"{n - sites} device{'' if n - sites == 1 else 's'}"] if n - sites else []
             parts += [f"{sites} website{'' if sites == 1 else 's'}"] if sites else []
-            cv.addWidget(CaptionLabel(" · ".join(parts) if n else "Program on this PC"))
+            k = keys.get(aid, 0)
+            parts += [f"{k} API key{'' if k == 1 else 's'} (on the API keys page)"] if k else []
+            cv.addWidget(CaptionLabel(" · ".join(parts) if parts else "Program on this PC"))
             self.list.addWidget(card)
             models = LineEdit()
             models.setPlaceholderText("Any model")
@@ -539,7 +547,7 @@ class DevicesPage(Page):
             cv.addWidget(row(FluentIcon.SETTING, "Allowed models",
                              "Model ids separated by commas, such as claude-opus-5-5. Empty means any model.",
                              models))
-            if not devices:
+            if not devices and not keys.get(aid):
                 cv.addWidget(row(FluentIcon.HOME, f"{p.app_name(aid)} (this PC)",
                                         "A program on this PC. It uses the local token instead of a pairing.", None))
             for d in devices:
@@ -960,6 +968,174 @@ POINTS_NOTE = ("Plan points are estimates: 100 points is one full 5-hour window 
                "reports the plan's total, so ClaudeIn shares it out between the apps by when they ran and their tokens.")
 
 
+KEY_PRIORITY_WORDS = [("interactive", "Normal"), ("background", "Background (waits behind people)")]
+
+
+class ApiKeysPage(Page):
+    """Phase 10a: API keys for apps without ClaudeIn support. A key is shown once; the list shows the rest."""
+
+    def __init__(self, svc: "Service"):
+        super().__init__("apikeys", "API keys")
+        self.svc = svc
+        intro = BodyLabel("For apps that don't know ClaudeIn but can use an Anthropic or OpenAI API key with their own "
+                          "address (often called “Base URL”). Make a key here, then paste the key and the address into "
+                          "the app. Its questions run on your Claude plan and show on the Usage and Caps pages like "
+                          "any other app. Keys work only on this PC.")
+        intro.setWordWrap(True)
+        self.v.addWidget(intro)
+        note = CaptionLabel("Your Claude plan is for your personal use. Use keys only in your own apps on this PC; "
+                            "don't give a key to anyone else. Anyone who has a key can use your plan until you switch "
+                            "it off.")
+        note.setWordWrap(True)
+        self.v.addWidget(note)
+
+        make = SimpleCardWidget()
+        mv = QVBoxLayout(make)
+        mv.setContentsMargins(16, 14, 16, 16)
+        mv.setSpacing(8)
+        mv.addWidget(SubtitleLabel("New key"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        grid.addWidget(StrongBodyLabel("App"), 0, 0)
+        self.app = LineEdit()
+        self.app.setPlaceholderText("The app's name, such as Open WebUI")
+        grid.addWidget(self.app, 0, 1)
+        grid.addWidget(StrongBodyLabel("Default model"), 1, 0)
+        self.model = ComboBox()
+        self.model.addItems([m for m, _ in KNOWN_MODELS])
+        self.model.setCurrentText("claude-sonnet-5-5")
+        grid.addWidget(self.model, 1, 1)
+        grid.addWidget(StrongBodyLabel("Priority"), 2, 0)
+        self.priority = ComboBox()
+        self.priority.addItems([w for _, w in KEY_PRIORITY_WORDS])
+        grid.addWidget(self.priority, 2, 1)
+        mv.addLayout(grid)
+        help_ = CaptionLabel("The default model is used when the app asks for a model ClaudeIn doesn't know (for "
+                             "example a GPT model).")
+        help_.setWordWrap(True)
+        mv.addWidget(help_)
+        go = PrimaryPushButton(FluentIcon.ADD, "Make a key")
+        go.clicked.connect(self._make)
+        mv.addWidget(go, 0, Qt.AlignmentFlag.AlignLeft)
+        self.v.addWidget(make)
+
+        self.made = SimpleCardWidget()
+        rv = QVBoxLayout(self.made)
+        rv.setContentsMargins(16, 14, 16, 16)
+        rv.setSpacing(6)
+        self.made_title = SubtitleLabel("")
+        rv.addWidget(self.made_title)
+        rv.addWidget(BodyLabel("Copy it now: it is shown only once. If you lose it, forget it and make a new one."))
+        keyrow = QHBoxLayout()
+        self.key = LineEdit()
+        self.key.setReadOnly(True)
+        f = QFont("Cascadia Mono, Consolas")
+        self.key.setFont(f)
+        keyrow.addWidget(self.key, 1)
+        copy = PushButton(FluentIcon.COPY, "Copy key")
+        copy.clicked.connect(lambda: self._copy(self.key.text(), "The key is copied."))
+        keyrow.addWidget(copy)
+        rv.addLayout(keyrow)
+        self.where = BodyLabel("")
+        self.where.setWordWrap(True)
+        self.where.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        rv.addWidget(self.where)
+        self.made.hide()
+        self.v.addWidget(self.made)
+
+        self.v.addWidget(SubtitleLabel("Keys"))
+        self.list = QVBoxLayout()
+        self.list.setSpacing(10)
+        self.v.addLayout(self.list)
+        self._shape = None
+
+    def hideEvent(self, e):
+        """A new key is shown only until the page is left or the window closes."""
+        self.key.setText("")
+        self.made.hide()
+        super().hideEvent(e)
+
+    def _address(self) -> str:
+        return f"http://127.0.0.1:{self.svc.local_port or self.svc.settings.local_port}"
+
+    def _copy(self, text: str, said: str) -> None:
+        QGuiApplication.clipboard().setText(text)
+        InfoBar.success("Copied", said, duration=2500, position=InfoBarPosition.TOP, parent=self.window())
+
+    def _make(self) -> None:
+        name = self.app.text().strip()
+        if not name:
+            InfoBar.warning("Missing name", "Type the app's name.", duration=4000, position=InfoBarPosition.TOP,
+                            parent=self.window())
+            return
+        priority = KEY_PRIORITY_WORDS[max(0, self.priority.currentIndex())][0]
+        try:
+            dev, key = self.svc.pair_key(name, self.model.currentText(), priority)
+        except ValueError as e:
+            InfoBar.warning("Can't make the key", str(e), duration=5000, position=InfoBarPosition.TOP,
+                            parent=self.window())
+            return
+        address = self._address()
+        self.made_title.setText(f"Key for {dev.app_name}")
+        self.key.setText(key)
+        self.where.setText(f"In the app's settings, paste the key as its API key, and set its address (Base URL):\n"
+                           f"• apps that use the Anthropic API: {address}\n"
+                           f"• apps that use the OpenAI API: {address}/v1")
+        self.made.show()
+        self.app.setText("")
+        self.refresh()
+
+    def refresh(self) -> None:
+        p = self.svc.pairings
+        keys = [d for d in p.devices.values() if d.is_key]
+        shape = tuple((d.id, d.enabled, d.last_used, d.default_model, d.priority) for d in keys)
+        if shape == self._shape:
+            return
+        self._shape = shape
+        clear(self.list)
+        if not keys:
+            self.list.addWidget(BodyLabel("No keys yet."))
+        for d in sorted(keys, key=lambda d: (d.app_name.lower(), d.created)):
+            model = ComboBox()
+            model.addItems([m for m, _ in KNOWN_MODELS])
+            if d.default_model and d.default_model not in [m for m, _ in KNOWN_MODELS]:
+                model.addItem(d.default_model)
+            model.setCurrentText(d.default_model or "claude-sonnet-5-5")
+            model.currentTextChanged.connect(lambda t, i=d.id: self.svc.set_key_options(i, default_model=t))
+            pr = ComboBox()
+            pr.addItems([w for _, w in KEY_PRIORITY_WORDS])
+            pr.setCurrentIndex(0 if d.priority != "background" else 1)
+            pr.currentIndexChanged.connect(
+                lambda n, i=d.id: self.svc.set_key_options(i, priority=KEY_PRIORITY_WORDS[max(0, n)][0]))
+            sw = SwitchButton()
+            sw.setOnText("On")
+            sw.setOffText("Off")
+            sw.setChecked(d.enabled)
+            sw.checkedChanged.connect(lambda on, i=d.id: self.svc.set_device_enabled(i, on))
+            forget = PushButton(FluentIcon.DELETE, "Forget…")
+            forget.clicked.connect(lambda _=False, dev=d: self._forget(dev))
+            box = QWidget()
+            hb = QHBoxLayout(box)
+            hb.setContentsMargins(0, 0, 0, 0)
+            hb.addWidget(model)
+            hb.addWidget(pr)
+            hb.addWidget(sw)
+            hb.addWidget(forget)
+            used = f"last used {when(d.last_used)}" if d.last_used else "not used yet"
+            self.list.addWidget(row(FluentIcon.CERTIFICATE, d.app_name, f"Made {when(d.created)} · {used}", box))
+
+    def _forget(self, dev) -> None:
+        box = MessageBox(f"Forget the API key for {dev.app_name}?",
+                         "The key stops working for good, and any question it is asking stops now. To use the app "
+                         "again, make a new key and paste it into the app.", self.window())
+        box.yesButton.setText("Forget")
+        box.cancelButton.setText("Cancel")
+        if box.exec():
+            self.svc.forget(dev.id)
+            self.refresh()
+
+
 class CapsPage(Page):
     """Phase 2: an optional daily cap per app, in plan points. Off for every app unless switched on."""
 
@@ -1353,12 +1529,14 @@ class SettingsWindow(GlassMixin, FluentWindow):
         self.home = HomePage(svc)
         self.claude = ClaudePage(svc)
         self.devices = DevicesPage(svc, open_pairing)
+        self.apikeys = ApiKeysPage(svc)
         self.usage = UsagePage(svc)
         self.caps = CapsPage(svc)
         self.general = GeneralPage(svc, restart, quit_)
         self.addSubInterface(self.home, FluentIcon.HOME, "Home")
         self.addSubInterface(self.claude, FluentIcon.ROBOT, "Claude")
         self.addSubInterface(self.devices, FluentIcon.APPLICATION, "Connected apps")
+        self.addSubInterface(self.apikeys, FluentIcon.CERTIFICATE, "API keys")
         self.addSubInterface(self.usage, FluentIcon.PIE_SINGLE, "Usage")
         self.addSubInterface(self.caps, FluentIcon.SPEED_OFF, "Caps")
         self.addSubInterface(self.general, FluentIcon.SETTING, "General", NavigationItemPosition.BOTTOM)

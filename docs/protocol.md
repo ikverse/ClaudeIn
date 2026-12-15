@@ -11,6 +11,9 @@ carry on when the caller goes away (`detach`, `GET /runs/<id>`, `GET /runs/<id>/
 Web apps (announced by the features `web` and `status`): websites in a browser on the PC (section 1.1), and
 `GET /status` for every caller.
 
+API keys (announced by the feature `api_keys`): apps without ClaudeIn support use a ClaudeIn key on the `/v1/`
+addresses as they would use Anthropic's or OpenAI's API (section 6).
+
 Later additions, all announced by the feature `timing`: timing facts on `done` (`timing`), a `working` event that says
 "Thinking…", and faster follow-up questions (section 4.1). None of them needs anything from an app.
 
@@ -21,6 +24,7 @@ Later additions, all announced by the feature `timing`: timing facts on `done` (
 | Phones and tablets | `https://<PC address>:8790` | TLS with a self-made certificate the device pins by its SHA-256 | `Authorization: Bearer <pairing code>` |
 | Programs on the PC | `http://127.0.0.1:8791` | never leaves the PC | `Authorization: Bearer <token>` from `%USERPROFILE%\.claudein\local.json` |
 | Websites, in a browser on the PC | `http://127.0.0.1:8791` | never leaves the PC; only pages of the paired website | `Authorization: Bearer <website pairing code>` |
+| Apps with an API key (section 6) | `http://127.0.0.1:8791/v1/…` | never leaves the PC | `x-api-key: <key>` or `Authorization: Bearer <key>` |
 
 - The phone port only accepts this PC, home networks (10.x, 172.16–31.x, 192.168.x, fe80::/10, fc00::/7) and Tailscale
   (100.64.0.0/10, fd7a:115c:a1e0::/48). The local port only accepts this PC.
@@ -406,3 +410,79 @@ and the 15-minute limit are per question as always. The owner can switch this of
 `/status` sends the account email only to pairings whose email switch is on; it is never logged.
 Logs and usage records hold only: time, app, device, model, wait, duration, the kind of ending, and token counts. Never
 codes, tokens, prompts, pictures, schemas, answers or tool data.
+
+## 6. API keys (phase 10a)
+
+For apps that don't know ClaudeIn but can use an **Anthropic or OpenAI API key with their own address** ("Base URL").
+The owner makes a key in Settings > **API keys** (an app name, a default model, a priority). The app is given:
+
+| The app uses | API key | Address (Base URL) |
+|---|---|---|
+| the Anthropic API | the key | `http://127.0.0.1:8791` |
+| the OpenAI API | the key | `http://127.0.0.1:8791/v1` |
+
+Questions run as ordinary ClaudeIn runs of that app: the same queue, caps, allowed models, usage and lock-down. A key
+sits with the programs in the queue; a key set to **background** waits behind every person.
+
+**Keys.** `sk-ant-claudein-` and 40 letters. Shown once, kept only as a hash, never expiring unused. Each can be
+switched off (then 401) or forgotten. Sent as `x-api-key` or `Authorization: Bearer`. `anthropic-version` and
+`anthropic-beta` are accepted. Keys work only on these addresses, and these addresses take only keys: a key on the
+old routes is 401, and the local token or a pairing code here is 401. Wrong keys are counted apart from programs and
+websites (blocked for an hour after 20). A request with an `Origin` header (a page in a browser) is 403 for now.
+
+**Addresses** (each also without `/v1`):
+
+| Address | What |
+|---|---|
+| `POST /v1/messages` | Anthropic's Messages API: a stream (`"stream": true`) or one whole answer |
+| `POST /v1/messages/count_tokens` | an estimate (about 4 characters a token, 1600 a picture) |
+| `POST /v1/chat/completions` | OpenAI's Chat Completions: a stream (with `stream_options.include_usage`) or one whole answer |
+| `GET /v1/models`, `GET /v1/models/<id>` | the models below (only the app's allowed ones, if it has a list), in a shape both libraries read |
+| anything else under `/v1/` | 404 `not_found_error` (batches, files, embeddings) |
+
+**Models.** `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` are used as sent, also as
+`opus`/`sonnet`/`haiku`/`fable` or with a date or `-latest` at the end. Any other name (an older Claude, `gpt-…`) uses
+the key's default model.
+
+**What is read.**
+- `system` as text or text blocks (OpenAI: `system` and `developer` messages). No system prompt: a plain "You are
+  Claude…" one.
+- Messages as text or blocks. Two messages in a row from one side are one turn. Earlier turns reach Claude as text in
+  front of the question, as `history` does, each with its pictures right after it.
+- Pictures: base64 PNG, JPEG, WebP or GIF, 5 MB each, 100 in all (OpenAI: `data:` URLs). PDFs: base64
+  (`document` blocks; OpenAI `file` parts with a `data:application/pdf` URL). Text documents become words. Pictures or
+  documents given as web links or file ids: 400.
+- `max_tokens` (OpenAI: `max_completion_tokens` or `max_tokens`) and `stop_sequences` (OpenAI: `stop`) are kept by
+  ClaudeIn itself: it watches the answer and stops Claude Code. A stop sequence is never sent to the app.
+  `max_tokens` is counted roughly (4 characters a token).
+- Web search is **off**, unless the request lists Anthropic's web search or web fetch tool.
+- Accepted and ignored: `temperature`, `top_p`, `top_k`, `metadata`, `service_tier`, `cache_control`, `thinking`,
+  `tool_choice` (without tools), `response_format`, `user`.
+- Refused with 400: other tools, `tool_use`/`tool_result` blocks, OpenAI `tool`/`function` messages and `tool_calls`
+  (tool use is phase 10b); `n` above 1; a conversation that ends with the assistant.
+
+**Answers.** Anthropic: `msg_…` ids, `stop_reason` `end_turn`, `max_tokens`, `stop_sequence` or `refusal`, and the
+real event names (`message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`,
+`message_delta`, `message_stop`, and `ping` while a question waits). OpenAI: `chatcmpl-…` chunks, `finish_reason`
+`stop`, `length` or `content_filter`, a `: ping` comment while waiting, and `data: [DONE]`. `usage` carries Claude
+Code's token counts; when ClaudeIn stopped the answer itself, a rough count.
+
+**Errors**, in each API's own shape (Anthropic `{"type":"error","error":{"type","message"}}`, OpenAI
+`{"error":{"message","type","param","code"}}`), with a `request-id` header:
+
+| Status | Type | When |
+|---|---|---|
+| 400 | `invalid_request_error` | a request ClaudeIn can't read or doesn't offer |
+| 401 | `authentication_error` | no key, a wrong key, a switched-off or forgotten key |
+| 403 | `permission_error` | the model isn't allowed for the app; a page in a browser |
+| 404 | `not_found_error` | a part of the API ClaudeIn doesn't offer |
+| 429 | `rate_limit_error` | the app's daily cap (`retry-after` until midnight) or the plan's limit (until it resets); too many wrong keys |
+| 529 (OpenAI: 503) | `overloaded_error` | ClaudeIn paused, too many questions waiting, Claude Code not ready or signed out (`retry-after: 30`) |
+| 500 | `api_error` | Claude Code stopped without an answer, or the question took too long |
+
+Once a stream has started, a failure is an `error` event (OpenAI: a `data: {"error": …}` line, then `[DONE]`).
+
+**What can never match:** temperature-type settings, the pause before the first word (shorter for follow-ups, 4.1),
+batches, file uploads and caching, and continuing an answer the app has started. Answers can differ slightly from the
+real API's, because earlier turns reach Claude as text. Apps that ask on every keystroke (code autocomplete) are a
+poor fit.

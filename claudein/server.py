@@ -3,6 +3,8 @@
 - Phones: HTTPS on port 8790, on every network address, but only from this PC, home networks and Tailscale. Each request
   but /hello carries the device's own pairing code.
 - Programs on this PC: plain HTTP on 127.0.0.1:8791, with the token from local.json.
+- Apps with a ClaudeIn API key (phase 10a): the same 127.0.0.1:8791, on the /v1/ addresses only, speaking the
+  Anthropic and OpenAI API (apikeys.py). Keys work nowhere else, and nothing else works there.
 - Websites (web apps): the same 127.0.0.1:8791, from a page in the browser on this PC. A request with an Origin header
   is let in only if that website has a switched-on web pairing, and then only with that pairing's code (never the
   local token). The browser's permission check (OPTIONS) is answered, and every answer carries the CORS headers.
@@ -19,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
-from . import netguard, runs
+from . import apikeys, netguard, runs
 from .config import HELLO_APP, PROTOCOL, VERSION
 from .pairing import Device, app_id
 from .runs import BadRequest, Run, RunSpec
@@ -34,7 +36,7 @@ LOCAL = web.AppKey("local", bool)  # True on the program port, False on the phon
 WEB_ORIGIN = web.RequestKey("web_origin", str)  # the website a let-in browser request came from
 WEB_MAX_AGE_S = 7200  # how long a browser may remember the answer to its permission check
 #: Always offered by this ClaudeIn, whatever the state of Claude Code (added to /hello's feature list).
-SERVICE_FEATURES = ["status", "web"]
+SERVICE_FEATURES = ["status", "web", "api_keys"]
 
 
 def _json(status: int, body: dict) -> web.Response:
@@ -83,6 +85,7 @@ class Caller:
 class Server:
     def __init__(self, service: "Service"):
         self.service = service
+        self.api = apikeys.ApiDoor(service, keepalive=lambda: KEEPALIVE_S)
 
     # --- the two apps ------------------------------------------------------------------------------------------------
 
@@ -119,6 +122,8 @@ class Server:
         app.router.add_get("/runs/{id}/events", self.run_events)
         app.router.add_post("/runs/{id}/stop", self.stop_run)
         app.router.add_post("/runs/{id}/tools/{call}", self.tool_answer)
+        if local:
+            self.api.routes(app)  # API keys (phase 10a): the program port only
         return app
 
     # --- access ------------------------------------------------------------------------------------------------------
@@ -137,6 +142,10 @@ class Server:
         origin = request.headers.get("Origin")
         if origin is None:
             return None
+        if apikeys.is_api_path(request.path):  # browser apps with API keys come in phase 10c
+            openai = "anthropic-version" not in request.headers
+            return apikeys.error_response(apikeys.ApiError(
+                403, "permission_error", "Apps in a browser can't use ClaudeIn API keys yet."), openai)
         if not self.service.pairings.has_web(origin):
             return _json(403, {"error": "This website isn't paired with ClaudeIn."})
         request[WEB_ORIGIN] = origin
@@ -162,6 +171,8 @@ class Server:
             await asyncio.sleep(svc.guard.failed(key))
             return _json(401, {"error": "Wrong local token."})
         device = svc.pairings.check(sent)
+        if device is not None and device.is_key:  # a real key, at the wrong door: not a guess, so not counted
+            return _json(401, {"error": "API keys work only on the /v1/ addresses."})
         if device is not None and (device.is_web != bool(origin) or (origin and device.origin != origin)):
             device = None  # a website's code only works from that website, on the program port
         if device is None:

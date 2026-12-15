@@ -267,4 +267,4 @@ async def test_hello_lists_status_and_web(svc, site):
     async with aiohttp.ClientSession() as s:
         async with s.get(f"http://127.0.0.1:{svc.local_port}/hello") as r:
             features = (await r.json())["features"]
-    assert features[-2:] == ["status", "web"]
+    assert features[-3:] == ["status", "web", "api_keys"]

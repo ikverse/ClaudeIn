@@ -196,6 +196,13 @@ class Service:
         """A website pairing (web apps). Raises ValueError for a bad name or address."""
         return self.pairings.pair_web(app_name, origin)
 
+    def pair_key(self, app_name: str, default_model: str, priority: str = "interactive") -> tuple[Device, str]:
+        """A new API key (phase 10a). Raises ValueError for a bad name, model or priority."""
+        return self.pairings.pair_key(app_name, default_model, priority)
+
+    def set_key_options(self, device_id: str, default_model: str | None = None, priority: str | None = None) -> None:
+        self.pairings.set_key_options(device_id, default_model, priority)
+
     def forget(self, device_id: str) -> None:
         """Deletes the device's code for good; its runs stop at once."""
         self.pairings.forget(device_id)

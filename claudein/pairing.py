@@ -8,6 +8,9 @@
 - Programs on this PC use one token from local.json instead of pairing.
 - Websites (phase "Web apps") pair like phones, but each web pairing is tied to one website address (its origin), and
   is accepted only on the program port from a page of that website. Pairing a website is what allows it in.
+- API keys (phase 10a) are a third kind of pairing: one key for one app without ClaudeIn support, used on the program
+  port's /v1/ addresses only. A key looks like an Anthropic key (it starts with "sk-ant-"), is shown once, kept only as
+  a hash, and never expires unused (an app may be set up later).
 """
 
 from __future__ import annotations
@@ -31,6 +34,9 @@ from .config import write_atomic
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L: easy to read and type
 CODE_LENGTH = 10
 UNUSED_CODE_LIFETIME_S = 30 * 60
+KEY_PREFIX = "sk-ant-claudein-"  # "sk-ant-" so apps that check the start accept it; "claudein" so the owner knows it
+KEY_LENGTH = 40  # random letters after the prefix
+KEY_PRIORITIES = ("interactive", "background")
 DEVICES = "devices.json"
 LOCAL = "local.json"
 
@@ -47,6 +53,15 @@ def normalize(code: str) -> str:
 def shown(code: str) -> str:
     """Two groups of five, as the phones show it."""
     return "-".join(code[i : i + 5] for i in range(0, len(code), 5))
+
+
+def random_key() -> str:
+    return KEY_PREFIX + random_code(KEY_LENGTH)
+
+
+def is_key(text: str) -> bool:
+    """Whether [text] has the look of a ClaudeIn API key (only the look: check() says whether it is a real one)."""
+    return text.startswith(KEY_PREFIX)
 
 
 def hash_code(code: str) -> str:
@@ -92,18 +107,26 @@ class Device:
     first_used: float | None = None
     last_used: float | None = None
     enabled: bool = True
-    kind: str = "phone"  # "phone" (or a program-like device paired the same way) or "web" (a website)
+    kind: str = "phone"  # "phone" (or a program-like device paired the same way), "web" (a website) or "key"
     origin: str | None = None  # the website, for web pairings ("https://example.com")
     show_email: bool = False  # web and phone pairings: /status may include the Claude account's email
+    default_model: str | None = None  # API keys: the model used when an app asks for a name ClaudeIn doesn't know
+    priority: str = "interactive"  # API keys: "interactive" or "background" (waits behind every person)
 
     @property
     def is_web(self) -> bool:
         return self.kind == "web"
 
     @property
+    def is_key(self) -> bool:
+        return self.kind == "key"
+
+    @property
     def label(self) -> str:
         if self.is_web:
             return f"{self.app_name} — website {self.origin}"
+        if self.is_key:
+            return f"{self.app_name} — API key"
         return f"{self.app_name} — {self.device}"
 
 
@@ -179,6 +202,38 @@ class Pairings:
         self.save()
         return dev, code
 
+    def pair_key(self, app_name: str, default_model: str, priority: str = "interactive") -> tuple[Device, str]:
+        """A new API key for one app. Returns it and the key, which is shown once and never kept."""
+        app_name, default_model = app_name.strip(), default_model.strip()
+        aid = app_id(app_name)
+        if not aid:
+            raise ValueError("An app name is needed.")
+        if not re.fullmatch(r"[a-z0-9.\-]{3,60}", default_model):
+            raise ValueError("The default model must be a model id, such as claude-sonnet-5-5.")
+        if priority not in KEY_PRIORITIES:
+            raise ValueError("The priority must be normal or background.")
+        key = random_key()
+        dev = Device(id=uuid.uuid4().hex[:12], app_id=aid, app_name=app_name, device="API key",
+                     code_hash=hash_code(key), created=time.time(), kind="key", default_model=default_model,
+                     priority=priority)
+        self.devices[dev.id] = dev
+        self.ensure_app(aid, app_name, save=False)
+        self.save()
+        return dev, key
+
+    def set_key_options(self, device_id: str, default_model: str | None = None, priority: str | None = None) -> None:
+        dev = self.devices[device_id]
+        if default_model is not None:
+            default_model = default_model.strip()
+            if not re.fullmatch(r"[a-z0-9.\-]{3,60}", default_model):
+                raise ValueError("The default model must be a model id, such as claude-sonnet-5-5.")
+            dev.default_model = default_model
+        if priority is not None:
+            if priority not in KEY_PRIORITIES:
+                raise ValueError("The priority must be normal or background.")
+            dev.priority = priority
+        self.save()
+
     def has_web(self, origin: str) -> bool:
         """Whether a switched-on, unexpired pairing exists for this website (the browser gate asks this)."""
         self.reload_if_changed()
@@ -199,7 +254,7 @@ class Pairings:
         return a
 
     def _expired(self, dev: Device, now: float) -> bool:
-        return dev.first_used is None and now - dev.created > UNUSED_CODE_LIFETIME_S
+        return not dev.is_key and dev.first_used is None and now - dev.created > UNUSED_CODE_LIFETIME_S
 
     def prune(self) -> None:
         now = time.time()

@@ -32,12 +32,6 @@ class BadRequest(ValueError):
 
 
 @dataclass
-class Turn:
-    role: str
-    text: str
-
-
-@dataclass
 class ToolDef:
     name: str
     description: str
@@ -50,6 +44,13 @@ class Picture:
 
     data: str
     mime_type: str
+
+
+@dataclass
+class Turn:
+    role: str
+    text: str
+    images: list[Picture] = field(default_factory=list)  # pictures in an earlier turn (API keys, phase 10a)
 
 
 def _kind_of(raw: bytes) -> str | None:
@@ -123,6 +124,10 @@ class RunSpec:
     output_schema: dict | None = None  # the shape the answer must have (protocol 2)
     detach: bool = False  # the run carries on if the caller goes away (protocol 2, phase 8b)
     priority: str = "interactive"  # or "background": waits behind every interactive run (phase 8b)
+    #: API keys (phase 10a): where the answer must stop. ClaudeIn's API-key door watches the text and ends the run
+    #: itself, since Claude Code takes neither setting.
+    stop_sequences: list[str] = field(default_factory=list)
+    max_tokens: int | None = None
 
     @classmethod
     def parse(cls, o: Any) -> "RunSpec":

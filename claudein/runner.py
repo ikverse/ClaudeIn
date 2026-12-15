@@ -146,15 +146,42 @@ def prompt_text(spec: RunSpec) -> str:
     return "".join(out)
 
 
+def _image_block(p: Any) -> dict:
+    """A picture, or a PDF (API keys, phase 10a), as a block of Claude Code's input."""
+    kind = "document" if p.mime_type == "application/pdf" else "image"
+    return {"type": kind, "source": {"type": "base64", "media_type": p.mime_type, "data": p.data}}
+
+
+def has_pictures(spec: RunSpec) -> bool:
+    return bool(spec.images) or any(t.images for t in spec.history)
+
+
+def prompt_blocks(spec: RunSpec) -> list[dict]:
+    """The question as one message's blocks. Pictures of earlier turns (API keys) come right after their turn's words;
+    the question's own pictures come before its words, as always."""
+    if not any(t.images for t in spec.history):
+        return [_image_block(p) for p in spec.images] + [{"type": "text", "text": prompt_text(spec)}]
+    out: list[dict] = []
+    words = ["Earlier in this conversation:\n\n"]
+    for t in spec.history:
+        words.append(("The owner: " if t.role == "user" else "You: ") + t.text.strip() + "\n\n")
+        if t.images:
+            out.append({"type": "text", "text": "".join(words)})
+            out += [_image_block(p) for p in t.images]
+            words = ["\n\n"]
+    words.append("The owner now asks:\n")
+    out.append({"type": "text", "text": "".join(words)})
+    out += [_image_block(p) for p in spec.images]
+    out.append({"type": "text", "text": spec.prompt})
+    return out
+
+
 def prompt_input(spec: RunSpec) -> str | AsyncIterator[dict]:
     """What Claude Code is given: the text alone, as always, or (with pictures) one message holding the pictures in
     the order given and then the text. Made afresh for each try, so a retry sends the same pictures again."""
-    text = prompt_text(spec)
-    if not spec.images:
-        return text
-    content: list[dict] = [{"type": "image", "source": {"type": "base64", "media_type": p.mime_type, "data": p.data}}
-                           for p in spec.images]
-    content.append({"type": "text", "text": text})
+    if not has_pictures(spec):
+        return prompt_text(spec)
+    content = prompt_blocks(spec)
 
     async def one_message() -> AsyncIterator[dict]:
         # One message, then the end: the SDK closes Claude Code's input once the answer is in.
@@ -433,7 +460,7 @@ class Runner:
     def _may_keep(self, run: Run) -> bool:
         """Plain questions a person is waiting for. Pictures, set shapes and long or background jobs start afresh."""
         spec = run.spec
-        return (self.keep_warm and not spec.images and spec.output_schema is None and not spec.detach
+        return (self.keep_warm and not has_pictures(spec) and spec.output_schema is None and not spec.detach
                 and spec.priority == "interactive")
 
     def _warm_key(self, run: Run, path: Path | None) -> tuple:

@@ -495,6 +495,54 @@ reject the phone port's self-made certificate. Nothing here is specific to one w
 - **Clients:** `claudein_client.status()`; `client/web/claudein.js` (check, status, run with tool answers, ask, stop,
   getRun, resume).
 
+### 4.13 API keys: apps without ClaudeIn support (phases 10a–10c, drafted 2026-12-15)
+**Why:** some apps only know how to talk to Anthropic's or OpenAI's API with a key and an address (a "base URL").
+ClaudeIn gives them a key and an address that behave the same way, running on the owner's plan and counted like the
+other apps. The aim is to be as close to a normal API key as Claude Code allows, so such apps don't break.
+- **A key is a new kind of pairing:** one key for one app. Shown once, stored only as a hash, switched off or forgotten
+  one by one. Each key has its own usage, daily cap, default model, priority (normal or background) and "last used".
+- **Route:** the program port only (`http://127.0.0.1:8791`), so this PC only. The phone port refuses API keys. Today's
+  routes, phones, websites and the lock-down of Claude Code are unchanged; the new paths are under `/v1/`.
+- **Key look:** starts with `sk-ant-` and contains `claudein`, so apps that check the start accept it and the owner can
+  recognise it. Accepted in `x-api-key` and in `Authorization: Bearer`. `anthropic-version` and `anthropic-beta`
+  headers are accepted; unknown betas are ignored.
+- **Formats:** Anthropic's (`POST /v1/messages`) and OpenAI's (`POST /v1/chat/completions`), each as a typed-out stream
+  (the real API's event names, with `ping` keep-alives while a question waits in line) and as one whole answer. Also
+  `GET /v1/models` and `POST /v1/messages/count_tokens` (an estimate). Addresses work with or without `/v1`.
+- **Model names:** known names are used as sent. Unknown or old names, and `gpt-…` names, use the key's default model.
+- **Messages:** `system` as text or as several parts; content as text or blocks; pictures in any turn; PDFs if Claude
+  Code accepts them (if not, a clear error). Earlier turns reach Claude as text in front of the question, as `history`
+  does today, with their pictures in order. A last turn from the assistant ("start your answer with…") is refused.
+- **Settings:** `max_tokens` and `stop_sequences` are honoured by ClaudeIn itself (it watches the text, stops the run
+  and reports `max_tokens` / `stop_sequence`). `temperature`, `top_p`, `top_k`, `metadata`, `service_tier` and
+  `cache_control` are accepted and ignored.
+- **Web search off:** `builtin_tools` is `[]` for API keys. Only Anthropic's own web search / web fetch tool in the
+  request switches on `WebSearch` / `WebFetch`.
+- **Answers:** ids look like the real ones (`msg_…`, `toolu_…`); `stop_reason` is `end_turn`, `max_tokens`,
+  `stop_sequence`, `tool_use` or `refusal`; `usage` carries Claude Code's token counts.
+- **Errors in the real API's shape:** wrong or switched-off key 401 `authentication_error`; bad request 400
+  `invalid_request_error`; cap or plan limit reached 429 `rate_limit_error` with `retry-after`; PC busy, queue full or
+  Claude Code not ready 529 `overloaded_error`; anything else 500 `api_error`. After a stream has started, an `error`
+  event. Batches, files and embeddings answer 404 in that shape.
+- **Tool use (10b):** when Claude asks for one or several of the app's tools, the reply ends with `tool_use` and the
+  run stays paused (the tool handlers wait, as they do for `/runs` today). The app's next request, carrying
+  `tool_result` for those ids, continues that same run and its answer is this request's reply. No return within the
+  tool wait time drops the run. A changed conversation, or a ClaudeIn restart, starts afresh with the earlier tool
+  calls given to Claude as text. `tool_choice` that names a tool becomes an instruction (it can't be forced). The same
+  for the OpenAI format's function calling.
+- **More kinds of apps (10c), each the owner's decision:** browser-style apps (a request with an `Origin`): a per-key
+  switch, off by default, the key then tied to the first origin that uses it, with CORS for that origin only. Apps in
+  Docker: a switch, off by default, to also listen on Docker's own address and accept its Host name, with the firewall
+  keeping everyone else out. Thinking: passed on only when the app asks for it. Pictures as web links: refused with a
+  clear error unless the owner decides ClaudeIn may download them.
+- **What can never match:** temperature-type settings; the pause before the first word; batches, file uploads and
+  caching; "start your answer with these words"; small differences in answers because earlier turns reach Claude as
+  text. Apps that ask on every keystroke (code autocomplete) are a poor fit.
+- **Safety:** a key works for anyone who holds it, unlike a phone pairing, so: this PC only, caps per key, one-click
+  switch-off, wrong keys counted and blocked as wrong codes are today. The Keys window says the plan is for the
+  owner's personal use; keys are not for other people or for a service others use.
+- **Nothing kept:** as in 4.7. No keys, prompts, answers, pictures or tool data in logs or usage records.
+
 ## 5. Phases (each approved on its own)
 
 ### Phase 1: the service (tray, pairing, queue, usage), compatible with today's phones
@@ -647,6 +695,32 @@ JSON and streams, the Host rule, the local token refused from a page, a code fro
 port, switch-off, app mismatch, tools answered by the page, run ownership, wrong codes per website and no-code
 requests, `/status` for each caller and the email switch, `/check` unchanged. **Not yet done:** a real browser
 (Chrome/Edge's local-network prompt; Firefox and Safari untested).
+
+### Phase 10a: API keys and plain conversations (approved 2026-12-15, built)
+Section 4.13. The Keys window (create, name, default model, daily cap, priority, last used, switch off, forget); key
+pairings; `/v1/messages` and `/v1/chat/completions`, streamed and whole; `/v1/models` and `count_tokens`; model names;
+system parts, pictures and PDFs; `max_tokens` and `stop_sequences`; web search off; errors in the real API's shape;
+keep-alives; the docs. **To check:** Anthropic's and OpenAI's official libraries (Python and JavaScript) run against
+ClaudeIn, then 3 real apps the owner picks. **Not in 10a:** tool use (a request with tools gets a clear error),
+browser-style apps, Docker, thinking.
+**Built:** `apikeys.py` (the door), key pairings (`pairing.py`, `service.py`), pictures of earlier turns and PDFs
+(`runs.py`, `runner.py`), the `/v1/` routes and the keys' own doors (`server.py`), the API keys page (`windows.py`),
+`docs/protocol.md` section 6. Stop sequences and `max_tokens` are kept in `apikeys.py` (it sees the answer as it
+arrives and stops the run). **Checked** (`tests/test_apikeys.py`): Anthropic's and OpenAI's Python libraries (whole
+answers, streams, models, count_tokens) and their JavaScript libraries (when `CLAUDEIN_JS_SDKS` names a folder with
+them), keys, model names, reading requests, pictures in order, PDFs, stop sequences and `max_tokens` (Claude Code
+stopped), every error shape, caps, pause, keep-alives, background priority, keys and tokens at their own doors,
+nothing secret in logs. **Not yet done:** a PDF through the real Claude Code (`tests/test_live.py`, needs a signed-in
+Claude Code), and the 3 real apps.
+
+### Phase 10b: API keys, tool use (not approved yet)
+Section 4.13, "Tool use": the paused run, continuing it from the next request, several tools at once, the wait limit,
+starting afresh when the conversation changed or ClaudeIn restarted, `tool_choice`, and OpenAI function calling.
+**To check:** the official libraries' tool examples, and one real app that uses tools.
+
+### Phase 10c: API keys, more kinds of apps (not approved yet; needs the owner's decisions first)
+Section 4.13, "More kinds of apps": browser-style apps, apps in Docker, thinking, and pictures as web links. Each is
+decided by the owner on its own before it is built.
 
 ## 6. Later changes in the Signal Lab apps (belong to `signal-lab-egx`, need their own approval there)
 
