@@ -40,6 +40,7 @@ class Settings:
     background_wait_limit_min: float = 30  # the same for background runs (nobody is watching them)
     run_limit_min: float = 0  # longest a run may last; 0 or less: no limit
     stuck_limit_min: float = 60  # a run with no sign of activity for this long is stuck and is stopped; 0: never
+    settings_version: int = 2  # 2: since 1.4.2, when the old 15-minute run limit was taken out of saved settings
     keep_awake: bool = False  # keep the PC awake all the time, not only while busy
     paused: bool = False
     own_login: bool = True  # ClaudeIn keeps its own Claude login (.claudein\claude), apart from the terminal's
@@ -72,8 +73,11 @@ class Settings:
                 data = {k: v for k, v in json.loads(path.read_text(encoding="utf-8")).items() if k in known}
             except (OSError, ValueError):
                 data = {}
+        older = bool(data) and "settings_version" not in data
+        if older and data.get("run_limit_min") == 15:  # the old default, which every copy before 1.4.2 saved
+            data["run_limit_min"] = 0
         s = cls(**data).clamp()
-        if not path.exists():
+        if older or not path.exists():  # once only: a limit the owner sets later stays
             s.save(folder)
         return s
 

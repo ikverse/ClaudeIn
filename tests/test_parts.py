@@ -152,3 +152,19 @@ async def test_job_object_stops_child_programs(tmp_path):
         await proc.wait()
     time.sleep(0.3)
     assert not _alive(proc.pid) and not _alive(child)
+
+
+def test_an_update_takes_out_the_old_15_minute_limit_once(tmp_path):
+    from claudein.config import Settings
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"workers": 3, "run_limit_min": 15}), encoding="utf-8")  # as 1.4.0 saved it
+    s = Settings.load(tmp_path)
+    assert s.run_limit_min == 0 and s.stuck_limit_min == 60 and s.workers == 3
+    assert json.loads(path.read_text(encoding="utf-8"))["run_limit_min"] == 0
+    s.run_limit_min = 15  # the owner's own choice, afterwards
+    s.save(tmp_path)
+    assert Settings.load(tmp_path).run_limit_min == 15
+
+    path.write_text(json.dumps({"run_limit_min": 45}), encoding="utf-8")  # a limit the owner had chosen before
+    assert Settings.load(tmp_path).run_limit_min == 45

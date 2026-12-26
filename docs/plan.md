@@ -200,6 +200,7 @@ the address gets `:8790` on the end, which means re-pairing once.
     run, kill Claude Code and its child processes, and free the worker.
   - A run that hasn't started yet just leaves the queue.
   - A run may last as long as it needs (owner, 2026-12-26; it was 15 minutes). A limit can be set (`run_limit_min`).
+    From 1.4.2 the first start takes the old saved 15 out of `settings.json`, once.
   - A run with no sign of activity for 60 minutes (`stuck_limit_min`, can be changed) is stuck and is stopped. The
     Overview says a run may be stuck after 10 quiet minutes.
   - A run that has waited in line 10 minutes (can be changed) without starting leaves the queue and ends with
