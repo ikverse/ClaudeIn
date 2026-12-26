@@ -277,6 +277,7 @@ class Run:
         self.asked_mono = time.monotonic()
         self.started_mono: float | None = None
         self.finished_mono: float | None = None
+        self.active_mono = self.asked_mono  # the last sign of life from Claude Code or the app's tools
         #: Filled in by the runner: "sent_ms", "first_byte_ms", "first_text_ms" and "warm" (see protocol 3.2).
         self.timing: dict[str, Any] = {}
         #: Every event so far, numbered by "seq" from 1 (the "run" event), so a caller can pick up where it left off.
@@ -328,6 +329,10 @@ class Run:
         """Notes when [what] first happened, in ms since the question arrived."""
         self.timing.setdefault(what, int((time.monotonic() - self.asked_mono) * 1000))
 
+    def touch(self) -> None:
+        """Notes a sign of life: the run is still getting somewhere (see the queue's stuck limit)."""
+        self.active_mono = time.monotonic()
+
     def emit(self, event: dict) -> None:
         if self.result is None:
             self._add(event)
@@ -351,7 +356,7 @@ class Run:
                 f.set_result({"content": [{"type": "text", "text": "The run has ended."}], "is_error": True})
 
     def close(self, ending: str = "stopped", error_kind: str | None = None) -> None:
-        """Stops the run (stop request, dropped connection, Forget, time limit). Its done event says [ending]."""
+        """Stops the run (stop request, dropped connection, Forget, stuck). Its done event says [ending]."""
         if self.closed or self.result is not None:
             return
         self.closed = True
@@ -373,6 +378,7 @@ class Run:
         call_id = f"c{self._calls}"
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[call_id] = fut
+        self.touch()
         self.emit({"type": "tool", "id": call_id, "name": name, "input": tool_input})
         try:
             return await asyncio.wait_for(fut, self.spec.tool_timeout_s)
@@ -383,6 +389,7 @@ class Run:
                     "is_error": True}
         finally:
             self._pending.pop(call_id, None)
+            self.touch()
 
     def answer(self, call_id: str, body: Any) -> bool:
         """The answer to a tool call: {"text", "is_error"} or {"content": [text/image blocks], "is_error"}."""

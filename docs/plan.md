@@ -191,7 +191,7 @@ the address gets `:8790` on the end, which means re-pairing once.
   small `qasync` add-on, so the windows stay smooth while Claude answers.
 - **The conversation history** is put in front of the prompt exactly as `ClaudeCode.kt` `input()` does it.
 - **Events and endings** are worked out the same way as `ClaudeRunner.execute`, so phones see exactly what they see today.
-- **Queue:** one queue with **N workers (2 by default; 1–4 in the tray)**. **Phone questions go first** (owner,
+- **Queue:** one queue with **N workers (2 by default; 1–10 in the tray)**. **Phone questions go first** (owner,
   2026-11-15): a waiting phone run starts before any waiting program run, and within each group runs keep their order.
   A program's run already going is never stopped for a phone. At most 20 runs wait. More
   than that get `failed: The PC has too many questions waiting.`
@@ -199,7 +199,9 @@ the address gets `:8790` on the end, which means re-pairing once.
   - `POST /stop`, a dropped connection (noticed at the next 5-second keep-alive) or Forget on its device each stop the
     run, kill Claude Code and its child processes, and free the worker.
   - A run that hasn't started yet just leaves the queue.
-  - A run that has lasted longer than 15 minutes (can be changed) is stopped.
+  - A run may last as long as it needs (owner, 2026-12-26; it was 15 minutes). A limit can be set (`run_limit_min`).
+  - A run with no sign of activity for 60 minutes (`stuck_limit_min`, can be changed) is stuck and is stopped. The
+    Overview says a run may be stuck after 10 quiet minutes.
   - A run that has waited in line 10 minutes (can be changed) without starting leaves the queue and ends with
     `failed: The PC was busy for too long. Try again.`
 - **PC sleep** (owner, 2026-11-15). While a run is going or waiting, ClaudeIn asks Windows to keep the PC awake. Then
@@ -277,7 +279,7 @@ Pair    Usage    Settings
 - **Devices:** one card per pairing (Signal Lab — Phone, Signal Lab EGX — Phone, Village (this PC)), each with an
   on/off switch and Forget…, plus "Pair a device". Each app also has its list of allowed models (4.3).
 - **Usage:** the usage view from 4.5.
-- **General:** runs at once (1–4), Start with Windows, Keep PC awake (4.4), Open logs folder, New local token, Back up
+- **General:** runs at once (1–10), Start with Windows, Keep PC awake (4.4), Open logs folder, New local token, Back up
   pairings and Restore pairings (below), and Check Claude Code (asks one tiny Haiku question to confirm the login).
 - **Caps** are added here in phase 2.
 
@@ -830,4 +832,4 @@ decided by the owner on its own before it is built.
     every 5 minutes when on.
 
 Decided here without asking (can be changed): port 8790/8791; `/hello` keeps the old name for now; 2 runs at once;
-10 minutes at most in line; 20 can wait; runs stop after 15 minutes; logs are kept 14 days.
+10 minutes at most in line; 20 can wait; runs have no time limit, but stop after 60 minutes with no activity; logs are kept 14 days.

@@ -210,7 +210,7 @@ Rules:
 - Forgetting the device, or switching it off, ends its detached runs and drops their kept answers. (Switching a device
   off doesn't stop its other runs, which it is still watching.)
 - `detach` can't be used with `tools`: a tool call would have nobody to answer it. `builtin_tools` are fine.
-- The 15-minute run limit still applies.
+- There is no time limit, but a run with no sign of activity for an hour is stuck and is stopped (section 4).
 
 ## 3. The event stream
 
@@ -282,8 +282,8 @@ Claude's servers then deliver that answer in one piece rather than word by word;
 | `error_kind` | When | What an app might do |
 |---|---|---|
 | `rate_limited` | the Claude plan's limit is reached (ending says when it resets) | wait until then |
-| `service` | Claude's service had a problem, or Claude Code stopped without an answer | try again later |
-| `limit` | `rounds`, or the run lasted longer than 15 minutes | ask a smaller question |
+| `service` | Claude's service had a problem, Claude Code stopped without an answer, or the run was stuck (section 4) | try again later |
+| `limit` | `rounds`, or the run passed the time limit, if the owner set one (there is none by default) | ask a smaller question |
 | `paused` | the owner paused ClaudeIn | say the PC is paused |
 | `cap` | today's cap for this app is used up (phase 2) | wait until midnight |
 | `not_allowed` | the owner hasn't allowed this app to use that model | use another model |
@@ -364,7 +364,7 @@ async for event in claudein_client.resume(started.run_id, after=started.seq):
 
 ## 4. Queue
 
-ClaudeIn runs a few questions at once (2 by default; the owner can pick 1–4). The rest wait in this order:
+ClaudeIn runs a few questions at once (2 by default; the owner can pick 1–10). The rest wait in this order:
 
 1. interactive phone questions,
 2. interactive program questions,
@@ -374,8 +374,14 @@ Within each group, runs keep their order. A run already going is never stopped t
 `working` events with its place in line (counting everything ahead of it). At most 20 interactive runs wait, and
 separately at most 20 background runs, so background jobs never crowd out a person; one more gets
 `failed: The PC has too many questions waiting.` An interactive run waits at most 10 minutes, a background run at most
-**30 minutes**, then gets `failed: The PC was busy for too long. Try again.` A run lasts at most 15 minutes.
+**30 minutes**, then gets `failed: The PC was busy for too long. Try again.`
 **There is no 409 any more.**
+
+A run may last as long as it needs, unless the owner sets a time limit (`"run_limit_min"` in `settings.json`; 0, the
+default, means none). **A stuck run is stopped:** when Claude Code and the app's tools have shown no activity for 60
+minutes (`"stuck_limit_min"`; 0 switches this off), the run ends with `failed: The question was stuck (no activity for
+60 minutes) and was stopped.` and `error_kind: service`. Thinking, text, searches and tool calls all count as activity,
+so a long run that is getting somewhere is left alone. After 10 quiet minutes the PC's Overview says it may be stuck.
 
 ### 4.1 Follow-up questions are faster (Claude Code kept open)
 
@@ -403,7 +409,7 @@ Limits: at most 4 kept open over all apps (the one unused longest goes first) an
 counts cost over all of them; `api_price_usd` is still per question), when the device is forgotten or switched off,
 and on sign-out. If a kept-open Claude Code fails before anything reached the caller, the question is asked again
 afresh with the full `history`, so **an app should always send `history` as it does today**. Tokens, turns, `usage`
-and the 15-minute limit are per question as always. The owner can switch this off (`"keep_warm": false` in
+and the time limits (section 4) are per question as always. The owner can switch this off (`"keep_warm": false` in
 `settings.json`) or change the minutes (`"warm_idle_min"`, 1–60).
 
 ## 5. What ClaudeIn never keeps

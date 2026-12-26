@@ -344,6 +344,7 @@ class Service:
             "paused": self.settings.paused,
             "working": len(s.running),
             "waiting": len(s.waiting),
+            "quiet_min": s.quiet_minutes(),
             "workers": self.settings.workers,
             "claude_version": self.claude_version,
             "signed_in": self.signed_in(),

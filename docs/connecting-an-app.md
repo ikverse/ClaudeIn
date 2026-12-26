@@ -319,8 +319,8 @@ ordinary `done` events with `ending: "failed: <reason>"`, so showing `reason` to
 |---|---|---|
 | *(none)*, `ending: "done"` | answered | show the answer |
 | `rate_limited` | the Claude plan's limit is reached; the reason says when it resets | wait until then; don't retry in a loop |
-| `service` | Claude's service had a problem | try again later, a few times at most |
-| `limit` | hit `max_turns` / `max_budget_usd`, or the run passed 15 minutes | ask a smaller question |
+| `service` | Claude's service had a problem, or the run was stuck (no activity for an hour) and was stopped | try again later, a few times at most |
+| `limit` | hit `max_turns` / `max_budget_usd`, or the run passed the owner's time limit (none by default) | ask a smaller question |
 | `paused` | the owner paused ClaudeIn | say "the PC is paused" |
 | `cap` | today's cap for your app is used up | wait until midnight (PC time) |
 | `not_allowed` | the owner hasn't allowed your app to use that model | use another model, or ask the owner |

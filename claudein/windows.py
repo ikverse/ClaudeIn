@@ -32,6 +32,7 @@ from . import autostart, tailscale, tls
 from .apikeys import KNOWN_MODELS
 from .charts import ShareList, StackedBars, ending_colour, series_colour
 from .claudecode import INSTALL_PAGE, KNOWN_GOOD, safe_link
+from .config import MAX_WORKERS
 from .pairing import shown
 from .service import lan_addresses
 from .usage import FILTER_COLUMNS, start_of_today
@@ -365,7 +366,9 @@ def headline(st: dict) -> tuple[str, str]:
     w, q = st["working"], st["waiting"]
     now = ("Nothing working, nothing waiting" if not (w or q) else
            f"Working on {w}, {q} waiting")
-    return title, f"{now} · up to {st.get('workers', 2)} at once"
+    quiet = st.get("quiet_min") or []
+    stuck = f" · {len(quiet)} may be stuck: no activity for {quiet[0]} minutes" if quiet else ""
+    return title, f"{now} · up to {st.get('workers', 2)} at once{stuck}"
 
 
 class OverviewPage(Page):
@@ -1934,7 +1937,7 @@ class GeneralPage(Section):
         self.quit_ = quit_  # used after an update's installer has started
 
         self.workers = ComboBox()
-        self.workers.addItems(["1", "2", "3", "4"])
+        self.workers.addItems([str(n) for n in range(1, MAX_WORKERS + 1)])
         self.workers.setCurrentIndex(svc.settings.workers - 1)
         self.workers.currentIndexChanged.connect(lambda i: svc.scheduler.set_workers(i + 1))
         self.v.addWidget(row(FluentIcon.SPEED_HIGH, "Runs at once",

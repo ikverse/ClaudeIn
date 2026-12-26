@@ -320,7 +320,7 @@ class Runner:
 
     async def _attempt(self, run: Run, path: Path | None) -> _Attempt:
         from claude_agent_sdk import (AssistantMessage, CLINotFoundError, RateLimitEvent, ResultMessage,
-                                      ServerToolUseBlock, StreamEvent, TextBlock, ToolUseBlock)
+                                      ServerToolUseBlock, StreamEvent, SystemMessage, TextBlock, ToolUseBlock)
 
         errors: list[str] = []
 
@@ -374,6 +374,11 @@ class Runner:
             try:
                 async with contextlib.aclosing(stream) as messages_in:
                     async for m in messages_in:
+                        # Real activity only: a "ping" says the connection is up, and a system message can be a
+                        # retry that gets nowhere.
+                        if not (isinstance(m, SystemMessage)
+                                or (isinstance(m, StreamEvent) and (m.event or {}).get("type") == "ping")):
+                            run.touch()
                         if isinstance(m, StreamEvent):
                             e = m.event or {}
                             et = e.get("type")

@@ -9,9 +9,14 @@ import time
 import aiohttp
 
 from claudein import tls
-from claudein.config import HELLO_APP
+from claudein.config import HELLO_APP, Settings
+from claudein.windows import headline
 
-from .conftest import Phone, rate_limit, recorded, result, spec, stream_text, until
+from .conftest import Phone, m, rate_limit, recorded, result, spec, stream_text, until
+
+
+def stream_event(event: dict):
+    return m({"type": "stream_event", "uuid": "u", "session_id": "s", "event": event})
 
 
 async def test_hello_stays_compatible(svc, phone):
@@ -204,6 +209,99 @@ async def test_run_time_limit(svc, phone, fake):
     assert events[-1]["ending"].startswith("failed: The question took longer than")
     assert events[-1]["error_kind"] == "limit"
     await until(lambda: fake.cancelled == 1)
+
+
+async def test_no_run_time_limit(svc, phone, fake):
+    assert Settings().run_limit_min == 0  # the default
+    for limit in (0, -1):
+        svc.settings.run_limit_min = limit
+        fake.gate = asyncio.Event()
+        asking = asyncio.create_task(phone.ask(spec()))
+        await until(lambda: len(svc.scheduler.running) == 1)
+        await asyncio.sleep(0.3)
+        assert len(svc.scheduler.running) == 1 and not asking.done()
+        fake.gate.set()
+        assert (await asking)[-1]["ending"] == "done"
+    assert fake.cancelled == 0
+
+
+async def test_stop_works_without_a_time_limit(svc, phone, fake):
+    svc.settings.run_limit_min = 0
+    fake.gate = asyncio.Event()
+    asking = asyncio.create_task(phone.ask(spec()))
+    await until(lambda: len(svc.scheduler.running) == 1 and len(fake.started) == 1)
+    run_id = next(iter(svc.scheduler.running))
+    assert (await phone.post(f"/runs/{run_id}/stop", {}))[0] == 200
+    assert (await asking)[-1]["ending"] == "stopped"
+    await until(lambda: fake.cancelled == 1 and not svc.scheduler.running)
+
+
+async def test_a_stuck_run_is_stopped_and_frees_its_place(svc, phone, fake):
+    assert Settings().stuck_limit_min == 60  # the default
+    svc.settings.stuck_limit_min = 0.01  # 0.6 s
+    svc.scheduler.set_workers(1)
+    fake.gate = asyncio.Event()
+    events = await phone.ask(spec())
+    assert events[-1]["ending"] == "failed: The question was stuck (no activity for 0.01 minutes) and was stopped."
+    assert events[-1]["error_kind"] == "service"
+    await until(lambda: fake.cancelled == 1 and not svc.scheduler.running)
+    fake.gate = None
+    assert (await phone.ask(spec()))[-1]["ending"] == "done"
+
+
+async def test_a_long_run_that_shows_activity_is_not_stuck(svc, phone, fake):
+    svc.settings.stuck_limit_min = 0.02  # 1.2 s
+
+    async def slow(prompt, options, tools):  # 2.4 s in all, never quiet for long
+        for _ in range(12):
+            await asyncio.sleep(0.2)
+            yield stream_event({"type": "content_block_delta", "index": 0,
+                                "delta": {"type": "thinking_delta", "thinking": "hm"}})
+        yield result("ready")
+
+    fake.script = slow
+    assert (await phone.ask(spec()))[-1]["ending"] == "done"
+
+
+async def test_pings_alone_are_not_activity(svc, phone, fake):
+    svc.settings.stuck_limit_min = 0.01
+
+    async def pings(prompt, options, tools):
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            yield stream_event({"type": "ping"})
+        yield result("ready")
+
+    fake.script = pings
+    assert "was stuck" in (await phone.ask(spec()))[-1]["ending"]
+
+
+async def test_stuck_limit_can_be_off_and_the_overview_says_what_may_be_stuck(svc, phone, fake):
+    svc.settings.stuck_limit_min = 0
+    fake.gate = asyncio.Event()
+    asking = asyncio.create_task(phone.ask(spec()))
+    await until(lambda: len(svc.scheduler.running) == 1)
+    assert svc.status()["quiet_min"] == []
+    run = svc.scheduler.all_runs()[0]
+    run.active_mono -= 25 * 60 + 1
+    assert svc.status()["quiet_min"] == [25]
+    assert headline(svc.status())[1].endswith("1 may be stuck: no activity for 25 minutes")
+    fake.gate.set()
+    assert (await asking)[-1]["ending"] == "done"
+    assert "stuck" not in headline(svc.status())[1]
+
+
+async def test_up_to_ten_at_once(svc, phone, fake):
+    svc.scheduler.set_workers(10)
+    assert svc.settings.workers == 10 and Settings.load(svc.folder).workers == 10
+    fake.gate = asyncio.Event()
+    asking = [asyncio.create_task(phone.ask(spec())) for _ in range(11)]
+    await until(lambda: len(svc.scheduler.running) == 10 and len(svc.scheduler.waiting) == 1)
+    fake.gate.set()
+    assert all(e[-1]["ending"] == "done" for e in await asyncio.gather(*asking))
+    svc.scheduler.set_workers(50)
+    assert svc.settings.workers == 10
+    assert Settings(workers=50).clamp().workers == 10
 
 
 async def test_stop_route(svc, phone, fake):

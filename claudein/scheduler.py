@@ -5,7 +5,8 @@
   They have their own limit of `max_waiting` waiting and a longer wait limit, so they never crowd out a person.
 - A program's run already going is never stopped for a phone.
 - At most `max_waiting` wait; more are refused. A run waiting longer than the wait limit gives up.
-- A run lasting longer than the run limit is stopped.
+- A run may last as long as it needs, unless the owner sets a run limit (`run_limit_min`, 0 = none).
+- A run with no sign of activity for `stuck_limit_min` (an hour) is stuck: it is stopped, and frees its place.
 - While anything is going or waiting, the PC is kept awake.
 """
 
@@ -18,12 +19,14 @@ from collections import deque
 from typing import Awaitable, Callable
 
 from . import runs, winproc
-from .config import Settings
+from .config import MAX_WORKERS, Settings
 from .runs import Run
 
 log = logging.getLogger("claudein")
 
 WAIT_NOTE_EVERY_S = 15  # how often a waiting run hears where it stands, besides whenever that changes
+STUCK_CHECK_EVERY_S = 15  # how often a running run is checked for signs of life
+MAYBE_STUCK_MIN = 10  # quiet for this long: the Overview says it may be stuck
 
 PAUSED = "failed: ClaudeIn is paused on the PC."
 FULL = "failed: The PC has too many questions waiting."
@@ -65,6 +68,12 @@ class Scheduler:
     @property
     def background_full(self) -> bool:
         return len(self.background_waiting) >= self.settings.max_waiting
+
+    def quiet_minutes(self) -> list[int]:
+        """How long each running run that may be stuck has shown no activity, the longest first."""
+        now = time.monotonic()
+        quiet = (int((now - r.active_mono) // 60) for r, _ in self.running.values())
+        return sorted((q for q in quiet if q >= MAYBE_STUCK_MIN), reverse=True)
 
     def _queue_for(self, run: Run) -> deque[Run]:
         if run.spec.priority == "background":
@@ -146,15 +155,41 @@ class Scheduler:
                 self._refuse(run, cap_used_up(run.app_name), "cap")
                 continue
             run.started_mono = time.monotonic()
+            run.touch()
             task = asyncio.create_task(self._work(run))
             self.running[run.id] = (run, task)
         self._update_awake()
         self.on_change()
 
+    async def _watch_stuck(self, run: Run) -> None:
+        """Stops [run] once it has shown no sign of activity for the stuck limit."""
+        last = time.monotonic()
+        shown = 0
+        while True:
+            limit = self.settings.stuck_limit_min * 60
+            await asyncio.sleep(min(STUCK_CHECK_EVERY_S, limit / 4) if limit > 0 else STUCK_CHECK_EVERY_S)
+            now = time.monotonic()
+            if now - last > STUCK_CHECK_EVERY_S + 60:  # the PC slept: that silence isn't the run's fault
+                run.touch()
+            last = now
+            quiet = now - run.active_mono
+            if 0 < limit <= quiet:
+                mins = self.settings.stuck_limit_min
+                log.warning("A run from %s was stuck (no activity for %g minutes) and was stopped", run.app_name, mins)
+                run.close(f"failed: The question was stuck (no activity for {mins:g} minutes) and was stopped.",
+                          error_kind="service")
+                return
+            minutes = int(quiet // 60) if quiet >= MAYBE_STUCK_MIN * 60 else 0
+            if minutes != shown:  # keeps the Overview's "may be stuck" note right
+                shown = minutes
+                self.on_change()
+
     async def _work(self, run: Run) -> None:
+        watch = asyncio.create_task(self._watch_stuck(run))
         try:
             try:
-                d = await asyncio.wait_for(self.execute(run), self.settings.run_limit_min * 60)
+                limit = self.settings.run_limit_min * 60
+                d = await asyncio.wait_for(self.execute(run), limit if limit > 0 else None)
             except asyncio.TimeoutError:
                 mins = self.settings.run_limit_min
                 d = runs.done(f"failed: The question took longer than {mins:g} minutes and was stopped.",
@@ -169,6 +204,7 @@ class Scheduler:
             run.finish(d)
             self.on_finished(run)
         finally:
+            watch.cancel()
             self.running.pop(run.id, None)
             self._pump()
 
@@ -196,7 +232,7 @@ class Scheduler:
         self.on_change()
 
     def set_workers(self, n: int) -> None:
-        self.settings.workers = max(1, min(4, int(n)))
+        self.settings.workers = max(1, min(MAX_WORKERS, int(n)))
         self.settings.save()
         self._pump()
 

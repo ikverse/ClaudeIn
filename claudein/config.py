@@ -7,10 +7,11 @@ import os
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 #: What /hello says as "app". Today's phones only accept this name (plan 4.2).
 HELLO_APP = "Signal Lab analyst host"
+MAX_WORKERS = 10  # the most runs at once the owner can pick
 PROTOCOL = 2  # 2: pictures in the question, answers in a set shape, the feature list (today's phones don't read it)
 
 
@@ -33,11 +34,12 @@ def write_atomic(path: Path, text: str) -> None:
 class Settings:
     phone_port: int = 8790
     local_port: int = 8791
-    workers: int = 2  # runs at once, 1-4
+    workers: int = 2  # runs at once, 1-10 (MAX_WORKERS)
     max_waiting: int = 20
     wait_limit_min: float = 10  # longest time in line before giving up
     background_wait_limit_min: float = 30  # the same for background runs (nobody is watching them)
-    run_limit_min: float = 15  # longest a run may last
+    run_limit_min: float = 0  # longest a run may last; 0 or less: no limit
+    stuck_limit_min: float = 60  # a run with no sign of activity for this long is stuck and is stopped; 0: never
     keep_awake: bool = False  # keep the PC awake all the time, not only while busy
     paused: bool = False
     own_login: bool = True  # ClaudeIn keeps its own Claude login (.claudein\claude), apart from the terminal's
@@ -50,7 +52,7 @@ class Settings:
     remote_key_port: int = 8792  # phase 10d: the HTTPS door for those keys, on the Tailscale address only
 
     def clamp(self) -> "Settings":
-        self.workers = max(1, min(4, int(self.workers)))
+        self.workers = max(1, min(MAX_WORKERS, int(self.workers)))
         self.max_waiting = max(0, int(self.max_waiting))
         try:
             self.warm_idle_min = max(1.0, min(60.0, float(self.warm_idle_min)))
